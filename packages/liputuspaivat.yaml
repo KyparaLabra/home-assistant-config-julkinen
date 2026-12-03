@@ -1,0 +1,178 @@
+# SUOMEN LIPUTUS- JA PYHÄPÄIVÄT TABLETILLE JA KALENTERIIN
+# Tallenna: /config/packages/liputuspaivat.yaml
+#
+# Päivät lasketaan paikallisesti (ei ulkoista rajapintaa). Lähde: Helsingin yliopiston
+# almanakkatoimisto (almanakka.helsinki.fi), viralliset ja vakiintuneet liputuspäivät sekä pyhäpäivät.
+# Liukuvat päivät: pääsiäinen (gregoriaaninen laskukaava) ja siitä pitkäperjantai, 2. pääsiäispäivä,
+# helatorstai (+39 vrk) ja helluntai (+49 vrk); äitienpäivä (toukokuun 2. su), kaatuneitten
+# muistopäivä (toukokuun 3. su), juhannus (la 20.–26.6.), Suomen luonnon päivä (elokuun viim. la),
+# pyhäinpäivä (la 31.10.–6.11.), isänpäivä (marraskuun 2. su).
+#
+# Liputusajat:
+#   tavallisesti klo 8 – auringonlasku, kuitenkin viimeistään klo 21
+#   itsenäisyyspäivä: lippu lasketaan klo 20; vaalipäivä: auringonlasku, viimeistään klo 20
+#   juhannus: aattona klo 18 alkaen yön yli juhannuspäivän klo 21 asti
+# Laskuaika tulee anturista sensor.aurinko_tanaan (packages/aurinko.yaml).
+# Vaalipäivät eivät ole laskettavissa: lisää tulevat vaalit listaan VAALIT alla.
+#
+#   sensor.liputuspaiva   tila = tämän päivän liputuspäivä tai "ei"
+#     tanaan    {nimi, alku, loppu} tai tyhjä
+#     pyha      tämän päivän pyhäpäivä tai tyhjä
+#     tulevat   12 seuraavaa liputuspäivää [{pvm, nimi, alku, loppu}]
+#     kaikki    tämän ja ensi vuoden liputus- ja pyhäpäivät kalenteria varten [{pvm, otsikko, kuvaus}]
+#   (loppu "aurinko" = auringonlasku, viim. 21.00; "aurinko20" = auringonlasku, viim. 20.00)
+#
+# KALENTERI: luo kerran Asetukset → Laitteet ja palvelut → Lisää integraatio → Local Calendar,
+# nimeksi "Liputus- ja pyhäpäivät" (entiteetti calendar.liputus_ja_pyhapaivat). Automaatio lisää
+# siihen tämän ja ensi vuoden päivät kokopäivän tapahtumina, eikä lisää samaa tapahtumaa kahdesti.
+
+template:
+  - triggers:
+      - trigger: time
+        at: "00:00:45"
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: event_template_reloaded
+    actions:
+      - variables:
+          l: >
+            {% set VAALIT = [('2027-04-18', 'Eduskuntavaalit')] %}
+            {% set ns = namespace(r=[]) %}
+            {% for v in [now().year, now().year + 1] %}
+              {# pääsiäinen (Meeus/Jones/Butcher) #}
+              {% set a = v % 19 %}{% set b = v // 100 %}{% set c = v % 100 %}
+              {% set dd = b // 4 %}{% set e = b % 4 %}{% set f = (b + 8) // 25 %}{% set g = (b - f + 1) // 3 %}
+              {% set h = (19 * a + b - dd - g + 15) % 30 %}{% set i = c // 4 %}{% set k = c % 4 %}
+              {% set ll = (32 + 2 * e + 2 * i - h - k) % 7 %}{% set m = (a + 11 * h + 22 * ll) // 451 %}
+              {% set pk = (h + ll - 7 * m + 114) // 31 %}{% set pp = (h + ll - 7 * m + 114) % 31 + 1 %}
+              {% set paas = strptime('%04d-%02d-%02d' | format(v, pk, pp), '%Y-%m-%d') %}
+              {% set su5 = 1 + (6 - strptime(v ~ '-05-01', '%Y-%m-%d').weekday()) % 7 %}
+              {% set su11 = 1 + (6 - strptime(v ~ '-11-01', '%Y-%m-%d').weekday()) % 7 %}
+              {% set juh = 20 + (5 - strptime(v ~ '-06-20', '%Y-%m-%d').weekday()) % 7 %}
+              {% set luonto = 31 - (strptime(v ~ '-08-31', '%Y-%m-%d').weekday() - 5) % 7 %}
+              {% set pyhain = strptime(v ~ '-10-31', '%Y-%m-%d') + timedelta(days=(5 - strptime(v ~ '-10-31', '%Y-%m-%d').weekday()) % 7) %}
+              {# (pvm, nimi, liputus, pyhäpäivä) #}
+              {% set p = [
+                ('%04d-01-01' | format(v), 'Uudenvuodenpäivä', false, true),
+                ('%04d-01-06' | format(v), 'Loppiainen', false, true),
+                ('%04d-02-05' | format(v), 'J. L. Runebergin päivä', true, false),
+                ('%04d-02-28' | format(v), 'Kalevalan päivä, suomalaisen kulttuurin päivä', true, false),
+                ('%04d-03-19' | format(v), 'Minna Canthin päivä, tasa-arvon päivä', true, false),
+                ((paas - timedelta(days=2)).strftime('%Y-%m-%d'), 'Pitkäperjantai', false, true),
+                (paas.strftime('%Y-%m-%d'), 'Pääsiäispäivä', false, true),
+                ((paas + timedelta(days=1)).strftime('%Y-%m-%d'), '2. pääsiäispäivä', false, true),
+                ('%04d-04-09' | format(v), 'Mikael Agricolan päivä, suomen kielen päivä', true, false),
+                ('%04d-04-27' | format(v), 'Kansallinen veteraanipäivä', true, false),
+                ('%04d-05-01' | format(v), 'Vappu, suomalaisen työn päivä', true, true),
+                ('%04d-05-09' | format(v), 'Eurooppa-päivä', true, false),
+                ('%04d-05-%02d' | format(v, su5 + 7), 'Äitienpäivä', true, false),
+                ('%04d-05-12' | format(v), 'J. V. Snellmanin päivä, suomalaisuuden päivä', true, false),
+                ('%04d-05-%02d' | format(v, su5 + 14), 'Kaatuneitten muistopäivä', true, false),
+                ((paas + timedelta(days=39)).strftime('%Y-%m-%d'), 'Helatorstai', false, true),
+                ((paas + timedelta(days=49)).strftime('%Y-%m-%d'), 'Helluntaipäivä', false, true),
+                ('%04d-06-04' | format(v), 'Puolustusvoimain lippujuhlan päivä', true, false),
+                ('%04d-06-%02d' | format(v, juh - 1), 'Juhannusaatto', true, false),
+                ('%04d-06-%02d' | format(v, juh), 'Juhannuspäivä, Suomen lipun päivä', true, true),
+                ('%04d-07-06' | format(v), 'Eino Leinon päivä, runon ja suven päivä', true, false),
+                ('%04d-08-%02d' | format(v, luonto), 'Suomen luonnon päivä', true, false),
+                ('%04d-10-01' | format(v), 'Miina Sillanpään ja kansalaisvaikuttamisen päivä', true, false),
+                ('%04d-10-10' | format(v), 'Aleksis Kiven päivä, suomalaisen kirjallisuuden päivä', true, false),
+                ('%04d-10-24' | format(v), 'YK:n päivä', true, false),
+                (pyhain.strftime('%Y-%m-%d'), 'Pyhäinpäivä', false, true),
+                ('%04d-11-06' | format(v), 'Svenska dagen, ruotsalaisuuden päivä', true, false),
+                ('%04d-11-%02d' | format(v, su11 + 7), 'Isänpäivä', true, false),
+                ('%04d-11-20' | format(v), 'Lapsen oikeuksien päivä', true, false),
+                ('%04d-12-06' | format(v), 'Itsenäisyyspäivä', true, true),
+                ('%04d-12-08' | format(v), 'Jean Sibeliuksen päivä, suomalaisen musiikin päivä', true, false),
+                ('%04d-12-24' | format(v), 'Jouluaatto', false, false),
+                ('%04d-12-25' | format(v), 'Joulupäivä', false, true),
+                ('%04d-12-26' | format(v), 'Tapaninpäivä', false, true),
+                ('%04d-12-31' | format(v), 'Uudenvuodenaatto', false, false)] %}
+              {% set ns.r = ns.r + p %}
+            {% endfor %}
+            {% set ns2 = namespace(r=[]) %}
+            {% for pvm, nimi, lippu, pyha in ns.r %}
+              {% set alku = '18.00' if nimi == 'Juhannusaatto' else ('aattona 18.00' if nimi.startswith('Juhannuspäivä') else '8.00') %}
+              {% set loppu = 'yön yli' if nimi == 'Juhannusaatto' else ('21.00' if nimi.startswith('Juhannuspäivä') else ('20.00' if nimi == 'Itsenäisyyspäivä' else 'aurinko')) %}
+              {% set ns2.r = ns2.r + [{'pvm': pvm, 'nimi': nimi, 'lippu': lippu, 'pyha': pyha, 'alku': alku, 'loppu': loppu}] %}
+            {% endfor %}
+            {% for pvm, nimi in VAALIT %}
+              {% set ns2.r = ns2.r + [{'pvm': pvm, 'nimi': nimi, 'lippu': true, 'pyha': false, 'alku': '8.00', 'loppu': 'aurinko20'}] %}
+            {% endfor %}
+            {{ ns2.r | sort(attribute='pvm') | list }}
+    sensor:
+      - name: Liputuspaiva
+        unique_id: liputuspaiva
+        icon: mdi:flag-variant
+        state: >
+          {% set n = l | selectattr('pvm', 'eq', now().date() | string) | selectattr('lippu') | map(attribute='nimi') | list %}
+          {{ n | join(' ja ') | truncate(250) if n else 'ei' }}
+        attributes:
+          tanaan: >
+            {% set x = (l | selectattr('pvm', 'eq', now().date() | string) | selectattr('lippu') | list or [none])[0] %}
+            {{ {'nimi': x.nimi, 'alku': x.alku, 'loppu': x.loppu} if x else none }}
+          pyha: >
+            {{ l | selectattr('pvm', 'eq', now().date() | string) | selectattr('pyha') | map(attribute='nimi') | join(', ') }}
+          tulevat: >
+            {% set ns = namespace(r=[]) %}
+            {% for x in l | selectattr('lippu') | selectattr('pvm', 'ge', now().date() | string) %}
+              {% if ns.r | count < 12 %}{% set ns.r = ns.r + [{'pvm': x.pvm, 'nimi': x.nimi, 'alku': x.alku, 'loppu': x.loppu}] %}{% endif %}
+            {% endfor %}
+            {{ ns.r }}
+          kaikki: >
+            {% set ns = namespace(r=[]) %}
+            {% for x in l %}
+              {% set aika = {'aurinko': '8.00 – auringonlasku (viimeistään 21.00)', 'aurinko20': '8.00 – auringonlasku (viimeistään 20.00)',
+                             'yön yli': '18.00 alkaen yön yli juhannuspäivän klo 21 asti', '21.00': 'aattoillasta klo 18 juhannuspäivän klo 21 asti',
+                             '20.00': '8.00 – 20.00'}[x.loppu] %}
+              {% set ns.r = ns.r + [{'pvm': x.pvm,
+                  'otsikko': ('🇫🇮 ' if x.lippu else '') ~ x.nimi ~ (' (pyhäpäivä)' if x.pyha and x.nimi != 'Vappu, suomalaisen työn päivä' else ''),
+                  'kuvaus': ('Liputuspäivä. Liputus klo ' ~ aika ~ '.' if x.lippu else '') ~ (' Pyhäpäivä.' if x.pyha else '')}] %}
+            {% endfor %}
+            {{ ns.r }}
+
+automation:
+  # Lisää tämän ja ensi vuoden liputus- ja pyhäpäivät paikalliseen kalenteriin.
+  # Ajetaan käynnistyksessä ja kerran yössä; jo olemassa olevia tapahtumia ei lisätä uudelleen.
+  - alias: Liputus- ja pyhäpäivät - kalenteriin
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time
+        at: "03:17:00"
+    conditions:
+      - condition: template
+        value_template: "{{ has_value('calendar.liputus_ja_pyhapaivat') }}"
+    actions:
+      - delay: "00:01:00"
+      - action: calendar.get_events
+        target: { entity_id: calendar.liputus_ja_pyhapaivat }
+        data:
+          start_date_time: "{{ now().year }}-01-01 00:00:00"
+          end_date_time: "{{ now().year + 2 }}-01-01 00:00:00"
+        response_variable: vanhat
+      - variables:
+          olemassa: >
+            {% set ns = namespace(r=[]) %}
+            {% for ev in vanhat['calendar.liputus_ja_pyhapaivat'].events | default([]) %}
+              {% set ns.r = ns.r + [(ev.start | string)[:10] ~ '|' ~ ev.summary] %}
+            {% endfor %}
+            {{ ns.r }}
+          uudet: >
+            {% set ns = namespace(r=[]) %}
+            {% for x in state_attr('sensor.liputuspaiva', 'kaikki') or [] %}
+              {% if (x.pvm ~ '|' ~ x.otsikko) not in olemassa %}{% set ns.r = ns.r + [x] %}{% endif %}
+            {% endfor %}
+            {{ ns.r }}
+      - repeat:
+          for_each: "{{ uudet }}"
+          sequence:
+            - action: calendar.create_event
+              target: { entity_id: calendar.liputus_ja_pyhapaivat }
+              data:
+                summary: "{{ repeat.item.otsikko }}"
+                description: "{{ repeat.item.kuvaus | trim }}"
+                start_date: "{{ repeat.item.pvm }}"
+                end_date: "{{ (strptime(repeat.item.pvm, '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d') }}"

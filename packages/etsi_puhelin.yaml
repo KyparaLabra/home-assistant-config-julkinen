@@ -1,0 +1,46 @@
+# ETSI PUHELIN: tabletin napista puhelin pitää ääntä
+# Tallenna: /config/packages/etsi_puhelin.yaml
+#
+# script.etsi_puhelin (kenttä kuka: tomi / puoliso) lähettää puhelimeen Home Assistant
+# -sovelluksen puheviestin hälytyskanavalle täysillä äänillä (media_stream: alarm_stream_max).
+# Ääni kuuluu myös äänettömällä. Älä häiritse -tilassa sovellus tarvitsee Androidin
+# asetuksista oikeuden ohittaa Älä häiritse -tila (Sovellukset -> Home Assistant).
+# Viesti toistetaan kolme kertaa, ja puhelimeen jää ilmoitus, jonka napautus lopettaa.
+# Napit: tablettinäkymä -> Koti (piilossa kuvaustilassa).
+
+script:
+  etsi_puhelin:
+    alias: Etsi puhelin
+    icon: mdi:cellphone-sound
+    mode: parallel
+    fields:
+      kuka:
+        description: tomi tai puoliso
+        example: tomi
+    sequence:
+      - variables:
+          palvelu: "{{ 'notify.puoliso' if kuka == 'puoliso' else 'notify.tomi' }}"
+      - action: "{{ palvelu }}"
+        continue_on_error: true
+        data:
+          title: Puhelinta etsitään
+          message: Etsintä käynnistettiin seinätabletilta.
+          data:
+            tag: etsi_puhelin
+            priority: high
+            ttl: 0
+            channel: Etsi puhelin
+            importance: high
+      - repeat:
+          count: 3
+          sequence:
+            - action: "{{ palvelu }}"
+              continue_on_error: true
+              data:
+                message: TTS
+                data:
+                  tts_text: Täällä minä olen! Täällä minä olen!
+                  media_stream: alarm_stream_max
+                  priority: high
+                  ttl: 0
+            - delay: "00:00:07"

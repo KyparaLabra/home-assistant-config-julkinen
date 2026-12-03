@@ -1,0 +1,193 @@
+# TESLAN SEISONTAKULUTUS JA VARTIJATILAN (SENTRY) HINTA
+# Tallenna: /config/packages/tesla_seisontakulutus.yaml
+#
+# Mittaa, paljonko auto kuluttaa pysäköitynä, kun se ei lataa, ja jakaa kulutuksen kolmeen osaan:
+#   sentry  = vartijatila päällä
+#   esil    = esi-ilmastointi tai ilmastointi päällä (ei vartijatilaa)
+#   muu     = muu seisonta (auto hereillä tai nukkumassa, akun lämmitys ym.)
+#
+# Lähteet (Tessie):
+#   sensor.rutinoffi_lifetime_energy_used  auton kokonaiskulutus (kWh), päivittyy n. tunnin välein
+#   sensor.rutinoffi_matkamittari          km; jos lukema kasvaa, väli on ajoa eikä sitä lasketa
+#   sensor.rutinoffi_lataa                 'charging' = lataa, väliä ei lasketa
+#   switch.rutinoffi_vartijatila           vartijatila (Sentry)
+#   binary_sensor.rutinoffi_esi_ilmastointi_kaytossa, climate.rutinoffi_ilmasto
+#
+# Jokainen kulutuslukeman muutos jaetaan sen hetken tilan mukaan (vartijatila vaihtuu harvoin,
+# joten tunnin tarkkuus riittää). Myös seisonta-aika (h) kerätään luokittain, jotta saadaan kWh/h.
+#
+#   sensor.tesla_seisontakulutus           tila = tämän päivän seisontakulutus (kWh)
+#     tanaan    {sentry, esil, muu} kWh ja {sentry_h, esil_h, muu_h} tuntia
+#     historia  yksi rivi per päivä (klo 23.59.40, 120 pv), uusin ensin
+#   sensor.tesla_seisonta_yhteenveto       tila = vartijatilan hinta €/kk (30 pv, kotisähkön
+#                                          keskihinnalla lataushistoriasta)
+#
+# Havainto 29.11.2026: vartijatila päällä kulutus oli tasaisesti n. 0,22 kWh tunnissa (≈ 5 kWh/vrk).
+# Vertailuun tarvitaan öitä vartijatila pois, jolloin auto pääsee nukkumaan.
+
+template:
+  - triggers:
+      - trigger: state
+        entity_id: sensor.rutinoffi_lifetime_energy_used
+        id: energia
+      - trigger: time
+        at: "23:59:40"
+        id: paiva
+      - trigger: homeassistant
+        event: start
+        id: kaynnistys
+    sensor:
+      - name: Tesla seisontakulutus
+        unique_id: tesla_seisontakulutus
+        icon: mdi:car-clock
+        unit_of_measurement: kWh
+        state: >
+          {% set t = this.attributes.get('tanaan') or {} %}
+          {% if trigger.id == 'paiva' %}0
+          {% else %}{{ (t.get('sentry', 0) + t.get('esil', 0) + t.get('muu', 0)) | round(2) }}{% endif %}
+        attributes:
+          # viimeisin kelvollinen lukema: kwh, km ja aika (timestamp). Päivittyy vain kulutuslukeman
+          # muuttuessa (tai jos lukemaa ei vielä ole), joten HA:n uudelleenkäynnistys ei katkaise väliä.
+          edellinen: >
+            {% set p = this.attributes.get('edellinen') or {} %}
+            {% set e = states('sensor.rutinoffi_lifetime_energy_used') | float(none) %}
+            {% set k = states('sensor.rutinoffi_matkamittari') | float(none) %}
+            {% if e is not none and k is not none and (trigger.id == 'energia' or p.get('kwh') is none) %}
+              {{ {'kwh': e, 'km': k, 't': as_timestamp(now()) | round(0)} }}
+            {% else %}{{ p }}{% endif %}
+          # tämän päivän kertymät; nollautuu klo 23.59.40
+          tanaan: >
+            {% set t = this.attributes.get('tanaan') or {'sentry': 0, 'esil': 0, 'muu': 0, 'sentry_h': 0, 'esil_h': 0, 'muu_h': 0} %}
+            {% if trigger.id == 'paiva' %}
+              {{ {'sentry': 0, 'esil': 0, 'muu': 0, 'sentry_h': 0, 'esil_h': 0, 'muu_h': 0} }}
+            {% elif trigger.id == 'energia' %}
+              {% set p = this.attributes.get('edellinen') or {} %}
+              {% set e = states('sensor.rutinoffi_lifetime_energy_used') | float(none) %}
+              {% set k = states('sensor.rutinoffi_matkamittari') | float(none) %}
+              {% set lataa = states('sensor.rutinoffi_lataa') == 'charging' %}
+              {% if e is none or k is none or p.get('kwh') is none %}{{ t }}
+              {% else %}
+                {% set d = e - p.kwh %}
+                {% set h = (as_timestamp(now()) - p.t) / 3600 %}
+                {% set ajoa = (k - p.km) > 0.2 %}
+                {# hyväksytään vain järkevät välit: ei ajoa, ei latausta, 0–3 kWh, alle 12 h #}
+                {% if not ajoa and not lataa and d >= 0 and d < 3 and h > 0 and h < 12 %}
+                  {% set sentry = is_state('switch.rutinoffi_vartijatila', 'on') %}
+                  {% set esil = is_state('binary_sensor.rutinoffi_esi_ilmastointi_kaytossa', 'on')
+                                or (states('climate.rutinoffi_ilmasto') not in ['off', 'unknown', 'unavailable']) %}
+                  {% set l = 'sentry' if sentry else ('esil' if esil else 'muu') %}
+                  {{ {'sentry': (t.get('sentry', 0) + (d if l == 'sentry' else 0)) | round(3),
+                      'esil': (t.get('esil', 0) + (d if l == 'esil' else 0)) | round(3),
+                      'muu': (t.get('muu', 0) + (d if l == 'muu' else 0)) | round(3),
+                      'sentry_h': (t.get('sentry_h', 0) + (h if l == 'sentry' else 0)) | round(2),
+                      'esil_h': (t.get('esil_h', 0) + (h if l == 'esil' else 0)) | round(2),
+                      'muu_h': (t.get('muu_h', 0) + (h if l == 'muu' else 0)) | round(2)} }}
+                {% else %}{{ t }}{% endif %}
+              {% endif %}
+            {% else %}{{ t }}{% endif %}
+          historia: >
+            {% set hist = this.attributes.get('historia') or [] %}
+            {% if trigger.id == 'paiva' %}
+              {% set t = this.attributes.get('tanaan') or {} %}
+              {% set pvm = now().strftime('%Y-%m-%d') %}
+              {% set ulko = states('sensor.ulkolampo_keskiarvo_24h') %}
+              {% set rivi = {'pvm': pvm,
+                  'sentry': t.get('sentry', 0) | round(2), 'sentry_h': t.get('sentry_h', 0) | round(1),
+                  'esil': t.get('esil', 0) | round(2), 'esil_h': t.get('esil_h', 0) | round(1),
+                  'muu': t.get('muu', 0) | round(2), 'muu_h': t.get('muu_h', 0) | round(1),
+                  'ulko': ulko | float | round(1) if ulko | is_number else none} %}
+              {{ ([rivi] + (hist | rejectattr('pvm', 'eq', pvm) | list))[:120] }}
+            {% else %}{{ hist }}{% endif %}
+
+  - sensor:
+      - name: Tesla seisonta yhteenveto
+        unique_id: tesla_seisonta_yhteenveto
+        icon: mdi:shield-car
+        unit_of_measurement: "€/kk"
+        state: >
+          {% set h = (state_attr('sensor.tesla_seisontakulutus', 'historia') or [])[:30] %}
+          {% set sh = h | sum(attribute='sentry_h') %}
+          {% set l = (state_attr('sensor.tesla_lataushistoria', 'historia') or [])[:30] %}
+          {% set lk = l | sum(attribute='kwh') %}
+          {% set hinta = (l | sum(attribute='eur')) / lk if lk > 0 else none %}
+          {% if sh >= 12 and hinta is not none %}
+            {{ ((h | sum(attribute='sentry')) / sh * 24 * 30 * hinta) | round(2) }}
+          {% else %}{{ none }}{% endif %}
+        attributes:
+          # kWh tunnissa luokittain (30 pv) ja vastaava kWh/vrk
+          sentry_kwh_h: >
+            {% set h = (state_attr('sensor.tesla_seisontakulutus', 'historia') or [])[:30] %}
+            {% set x = h | sum(attribute='sentry_h') %}
+            {{ ((h | sum(attribute='sentry')) / x) | round(3) if x > 0 else none }}
+          muu_kwh_h: >
+            {% set h = (state_attr('sensor.tesla_seisontakulutus', 'historia') or [])[:30] %}
+            {% set x = h | sum(attribute='muu_h') %}
+            {{ ((h | sum(attribute='muu')) / x) | round(3) if x > 0 else none }}
+          esil_kwh_h: >
+            {% set h = (state_attr('sensor.tesla_seisontakulutus', 'historia') or [])[:30] %}
+            {% set x = h | sum(attribute='esil_h') %}
+            {{ ((h | sum(attribute='esil')) / x) | round(3) if x > 0 else none }}
+          sentry_tunnit: >
+            {{ ((state_attr('sensor.tesla_seisontakulutus', 'historia') or [])[:30] | sum(attribute='sentry_h')) | round(0) }}
+          muu_tunnit: >
+            {{ ((state_attr('sensor.tesla_seisontakulutus', 'historia') or [])[:30] | sum(attribute='muu_h')) | round(0) }}
+          kotisahko_eur_kwh: >
+            {% set l = (state_attr('sensor.tesla_lataushistoria', 'historia') or [])[:30] %}
+            {% set lk = l | sum(attribute='kwh') %}
+            {{ ((l | sum(attribute='eur')) / lk) | round(4) if lk > 0 else none }}
+
+# VARTIJATILA POIS KOTIPIHASSA (koe 30.11.2026 alkaen)
+# Kun kytkin on päällä ja auto on kotona, vartijatila kytketään pois minuutin kuluttua siitä,
+# kun se on mennyt päälle (esim. auton lukitsemisen jälkeen). Kodin ulkopuolella vartijatila
+# toimii auton omien asetusten mukaan. Tablettinäkymä: Auto → Seisontakulutus ja vartijatila.
+input_boolean:
+  tesla_vartijatila_pois_kotona:
+    name: Vartijatila pois kotipihassa
+    icon: mdi:shield-off-outline
+  tesla_seisonta_alustettu:
+    name: Tesla seisonta -oletukset asetettu
+
+automation:
+  - alias: Tesla seisonta - oletusasetukset
+    id: tesla_seisonta_oletukset
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.tesla_seisonta_alustettu
+        state: "off"
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: [input_boolean.tesla_vartijatila_pois_kotona, input_boolean.tesla_seisonta_alustettu]
+
+  - alias: Tesla - vartijatila pois kotipihassa
+    id: tesla_vartijatila_pois_kotona
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: switch.rutinoffi_vartijatila
+        to: "on"
+        for: "00:01:00"
+      - trigger: state
+        entity_id: device_tracker.rutinoffi_sijainti
+        to: home
+        for: "00:02:00"
+      - trigger: state
+        entity_id: input_boolean.tesla_vartijatila_pois_kotona
+        to: "on"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.tesla_vartijatila_pois_kotona
+        state: "on"
+      - condition: state
+        entity_id: device_tracker.rutinoffi_sijainti
+        state: home
+      - condition: state
+        entity_id: switch.rutinoffi_vartijatila
+        state: "on"
+    actions:
+      - action: switch.turn_off
+        target: { entity_id: switch.rutinoffi_vartijatila }

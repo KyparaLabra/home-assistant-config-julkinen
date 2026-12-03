@@ -1,0 +1,139 @@
+# NIBE F470: KOMPRESSORIN KÄYNTI JA HÄLYTYS
+# Tallenna: /config/packages/nibe_kompressori.yaml
+#
+# Toiminta:
+#   * Kompressorin käyntiaika tänään, eilen ja 7 vrk, tänään jaettuna lämmitykseen ja
+#     käyttöveteen (käyttötila sensor.f470_r_3x400v_priority).
+#   * Käynnistykset tänään ja eilen sekä keskimääräinen käyntijakso. Lyhyet jaksot
+#     (alle 20 min) ja paljon käynnistyksiä kertovat tiheästä tahdituksesta, joka kuluttaa
+#     kompressoria.
+#   * NIBEn hälytys -> ilmoitus Tomin puhelimeen ja tabletin puhe.
+#   * Näkyy tablettinäkymän Nibe-välilehdellä (aikajana 24 h ja päiväkaavio 7 vrk).
+# Huom. recorder säilyttää historiaa 7 päivää, joten 7 vrk on pisin mahdollinen jakso.
+
+template:
+  - binary_sensor:
+      - name: NIBE kompressori lämmitys
+        unique_id: nibe_kompressori_lammitys
+        icon: mdi:heating-coil
+        state: >
+          {{ is_state('sensor.f470_r_3x400v_status_compressor', 'Operating')
+             and is_state('sensor.f470_r_3x400v_priority', 'Heating') }}
+      - name: NIBE kompressori käyttövesi
+        unique_id: nibe_kompressori_kayttovesi
+        icon: mdi:water-boiler
+        state: >
+          {{ is_state('sensor.f470_r_3x400v_status_compressor', 'Operating')
+             and is_state('sensor.f470_r_3x400v_priority', 'Hot water') }}
+
+  - sensor:
+      # Keskimääräinen käyntijakso tänään (min)
+      - name: NIBE kompressorin keskimääräinen jakso
+        unique_id: nibe_kompressori_keskijakso
+        unit_of_measurement: min
+        icon: mdi:timer-outline
+        state: >
+          {% set h = states('sensor.nibe_kompressori_kaynti_tanaan') | float(0) %}
+          {% set n = states('sensor.nibe_kompressori_kaynnistykset_tanaan') | int(0) %}
+          {{ (h * 60 / n) | round(0) | int if n > 0 else 0 }}
+        attributes:
+          eilen: >
+            {% set h = states('sensor.nibe_kompressori_kaynti_eilen') | float(0) %}
+            {% set n = states('sensor.nibe_kompressori_kaynnistykset_eilen') | int(0) %}
+            {{ (h * 60 / n) | round(0) | int if n > 0 else 0 }}
+
+sensor:
+  - platform: history_stats
+    name: NIBE kompressori käynti tänään
+    unique_id: nibe_kompressori_kaynti_tanaan
+    entity_id: sensor.f470_r_3x400v_status_compressor
+    state: Operating
+    type: time
+    start: "{{ today_at() }}"
+    end: "{{ now() }}"
+  - platform: history_stats
+    name: NIBE kompressori käynti eilen
+    unique_id: nibe_kompressori_kaynti_eilen
+    entity_id: sensor.f470_r_3x400v_status_compressor
+    state: Operating
+    type: time
+    end: "{{ today_at() }}"
+    duration: { hours: 24 }
+  - platform: history_stats
+    name: NIBE kompressori käynti 7 vrk
+    unique_id: nibe_kompressori_kaynti_7vrk
+    entity_id: sensor.f470_r_3x400v_status_compressor
+    state: Operating
+    type: time
+    end: "{{ now() }}"
+    duration: { days: 7 }
+  - platform: history_stats
+    name: NIBE kompressori lämmitys tänään
+    unique_id: nibe_kompressori_lammitys_tanaan
+    entity_id: binary_sensor.nibe_kompressori_lammitys
+    state: "on"
+    type: time
+    start: "{{ today_at() }}"
+    end: "{{ now() }}"
+  - platform: history_stats
+    name: NIBE kompressori käyttövesi tänään
+    unique_id: nibe_kompressori_kayttovesi_tanaan
+    entity_id: binary_sensor.nibe_kompressori_kayttovesi
+    state: "on"
+    type: time
+    start: "{{ today_at() }}"
+    end: "{{ now() }}"
+  - platform: history_stats
+    name: NIBE kompressori käynnistykset tänään
+    unique_id: nibe_kompressori_kaynnistykset_tanaan
+    entity_id: sensor.f470_r_3x400v_status_compressor
+    state: Operating
+    type: count
+    start: "{{ today_at() }}"
+    end: "{{ now() }}"
+  - platform: history_stats
+    name: NIBE kompressori käynnistykset eilen
+    unique_id: nibe_kompressori_kaynnistykset_eilen
+    entity_id: sensor.f470_r_3x400v_status_compressor
+    state: Operating
+    type: count
+    end: "{{ today_at() }}"
+    duration: { hours: 24 }
+
+automation:
+  - alias: NIBE - hälytys
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.f470_r_3x400v_alarm
+        to: "on"
+        for: "00:02:00"
+    action:
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: "NIBE-hälytys"
+          message: >
+            Maalämpöpumppu ilmoittaa hälytyksestä. Tarkista pumpun näyttö tai myUplink.
+            Käyttötila: {{ states('sensor.f470_r_3x400v_priority') }}, kompressori:
+            {{ states('sensor.f470_r_3x400v_status_compressor') }}.
+          data:
+            tag: nibe_halytys
+            priority: high
+            url: "/dashboard-tabletti/nibe"
+      - action: script.tabletti_puhu
+        continue_on_error: true
+        data:
+          viesti: "Huomio. Maalämpöpumppu ilmoittaa hälytyksestä."
+
+  - alias: NIBE - hälytys poistui
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.f470_r_3x400v_alarm
+        from: "on"
+        to: "off"
+    action:
+      - action: notify.tomi
+        continue_on_error: true
+        data: { message: clear_notification, data: { tag: nibe_halytys } }

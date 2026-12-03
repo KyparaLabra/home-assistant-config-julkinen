@@ -1,0 +1,68 @@
+# INFLUXDB: Home Assistant kirjoittaa valitut anturit InfluxDB 1.x -tietokantaan
+# Tallenna: /config/packages/influxdb.yaml
+#
+# Yhteysasetukset (osoite, portti, tietokanta, käyttäjä, salasana) ovat HA 2026.9:stä
+# alkaen käyttöliittymässä: Asetukset -> Laitteet ja palvelut -> InfluxDB.
+# Ne siirtyivät sinne automaattisesti tästä tiedostosta. secrets.yaml:n rivi
+# influxdb_salasana ei ole enää käytössä.
+#
+# Vain alla luetellut anturit tallennetaan, jotta tietokanta pysyy pienenä.
+# Isot luettelo-attribuutit (historia, kerrat, hintalistat) jätetään pois.
+# Lisää uusia antureita listaan "entities" tai "entity_globs".
+
+influxdb:
+  max_retries: 3
+  default_measurement: tila     # anturit, joilla ei ole yksikköä
+  tags_attributes:
+    - friendly_name
+  ignore_attributes:
+    - historia
+    - kerrat
+    - kesken
+    - tanaan
+    - huomenna
+    - naytteet
+    - kaistat
+    - icon
+    - entity_picture
+    - options
+    - supported_features
+    - supported_color_modes
+    - hvac_modes
+    - fan_modes
+    - swing_modes
+    - preset_modes
+    - viimeisin
+    - viimeisin_kwh
+    - viimeisin_eur
+    - paivitetty
+    - paivat
+    - yo_min
+  include:
+    entity_globs:
+      - sensor.p1_meter_*          # HomeWizard: teho, vaiheet, energialukemat
+      - sensor.f470_r_3x400v_*     # NIBE F470: lämpötilat, kompressori, ilmanvaihto
+      - sensor.sahko_*             # päivän ja laskutuskauden kulutus ja hinta
+      - sensor.sauna_*             # saunan lämpötila, arvioitu teho ja kulutus
+      - sensor.tesla_*             # latausenergia ja -kustannus
+      - sensor.nibe_lisavastus_*   # NIBEn sähkövastus: teho ja kertymä
+      - sensor.nibe_kompressori_*  # kompressorin käyntiaika ja käynnistykset
+      - sensor.astianpesukone_*    # kodinkoneet: halvin aloitus ja arvioitu kulutus
+      - sensor.pyykinpesukone_*
+      - sensor.kuivausrumpu_*
+      - sensor.ulkolampo_*         # ulkolämmön vuorokausikeskiarvo
+    entities:
+      - sensor.nord_pool_fi_current_price
+      - sensor.sahkon_kokonaishinta
+      - sensor.auto_lataus_kausi
+      - sensor.rutinoffi_laturin_teho
+      - sensor.rutinoffi_akun_varaustaso
+      - sensor.rutinoffi_sisalampotila
+      - binary_sensor.sauna_seuranta_lammitys
+      - binary_sensor.rutinoffi_latauskaapeli
+      - sensor.keittio_ikea_lampomittari_lampotila
+      - sensor.ilp_huonelampo              # sisälämmön keskiarvo (keittiö + NIBE BT50)
+      - sensor.f470_r_3x400v_room_temperature_bt50
+      - sensor.ruuvitag_29ef_lampotila      # jääkaapin lämpötila
+      - climate.olohuone                 # ilmalämpöpumppu: tavoite- ja sisälämpö
+      - weather.koti                     # ulkolämpö ja sää

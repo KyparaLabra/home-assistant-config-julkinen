@@ -1,0 +1,249 @@
+# ILMALÄMPÖPUMPUN SEURANTA, VIKAVAHTI JA HUOLTO
+# Tallenna: /config/packages/ilp_seuranta.yaml
+#
+# Täydentää älyohjausta (ilmalampopumppu_ohjaus.yaml) ja pikalämmitystä (ilp_tehostus.yaml).
+# Näkyy tablettinäkymän ILP-välilehden Seuranta-osiossa.
+#
+#   sensor.ilp_seuranta   tila = pumpun lämmitysminuutit tänään
+#     paiva     kuluvan päivän keräys (minuutin välein): lämmitys, liian kylmä / lämmin,
+#               kalliin sähkön säästö (hintakorjaus < 0), keskilämpötilat, termostaattisammutukset,
+#               pikalämmitykset, energia ja eurot (jos energia-anturi on)
+#     historia  rivi per päivä klo 23.59 (180 päivää), myös NIBEn lämmityksen kompressoriaika
+#
+#   Mukavuus: "liian kylmä" = huone yli 0,5 °C tavoitteen alle, "liian lämmin" = yli 1 °C yli.
+#   Tavoite = älyohjauksen laskema tavoite (input_text.ilma_selite), ei pumpun omaa asetusta, joka
+#   jää vanhaksi pumpun ollessa pois päältä (korjattu 25.11.2026: kylmä-minuutteja kertyi väärin).
+#   Säästö = minuutit, jolloin älyohjauksen hintakorjaus laski tavoitetta (luetaan selitteestä).
+#
+# ENERGIA: MELCloud antaa osalle laitteista energiamittarin (kWh, kasvava). Jos sinulla on se,
+# tarkista entiteetin nimi ja vaihda se ENERGIA-kohtiin alla (oletus sensor.olohuone_energy).
+# Ilman anturia kWh- ja €-sarakkeissa näkyy viiva.
+#
+# VIKAVAHTI: ilmoitus Tomin puhelimeen, jos pumppu lämmittää mutta huone on viilentynyt
+# vähintään 0,5 °C tunnissa ja on vähintään 0,5 °C tavoitteen alla (esim. ulkoyksikkö jäässä
+# tai sulatus jumissa). Ilmoitus kerran, uudelleen vasta kun tilanne on välillä korjaantunut.
+# MELCloud-yhteyden katkos tulee jo tärkeiden laitteiden seurannasta (climate.olohuone).
+#
+# HUOLTO:
+#   * Sisäyksikön suodattimen puhdistus: muistutus Koti-sivun huomioihin, kun väli (oletus 21 vrk)
+#     on täynnä. Kuittaus ILP-välilehdeltä ("Suodatin puhdistettu").
+#   * Ulkoyksikkö: lumisateella tai alle -15 °C pakkasella huomio "tarkista ulkoyksikkö" klo 8–20,
+#     kunnes se kuitataan (kuittaus nollautuu keskiyöllä).
+
+sensor:
+  # Huonelämmön muutos viimeisen tunnin aikana (vikavahti)
+  - platform: statistics
+    name: ILP huonelampo muutos 1 h
+    unique_id: ilp_huonelampo_muutos_1h
+    entity_id: sensor.ilp_huonelampo
+    state_characteristic: change
+    max_age: { hours: 1 }
+    sampling_size: 200
+
+input_number:
+  ilp_suodatin_vali:
+    name: ILP-suodattimen puhdistusväli
+    min: 7
+    max: 90
+    step: 1
+    unit_of_measurement: vrk
+    mode: box
+    icon: mdi:air-filter
+
+input_datetime:
+  ilp_suodatin_puhdistettu:
+    name: ILP-suodatin puhdistettu
+    has_date: true
+    has_time: false
+
+input_boolean:
+  ilp_vikavahti_ilmoitettu:
+    name: ILP-vikavahti on ilmoittanut
+  ilp_ulkoyksikko_kuitattu:
+    name: ILP-ulkoyksikkö tarkistettu tänään
+  ilp_seuranta_alustettu:
+    name: ILP-seurannan oletukset asetettu
+
+template:
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+        id: minuutti
+      - trigger: state
+        entity_id: input_boolean.ilma_sammutettu_automaatiolla
+        from: "off"
+        to: "on"
+        id: sammutus
+      - trigger: state
+        entity_id: input_boolean.ilp_tehostus
+        from: "off"
+        to: "on"
+        id: pika
+      - trigger: time
+        at: "23:59:40"
+        id: paivan_loppu
+    actions:
+      - variables:
+          ENERGIA: sensor.olohuone_energy_consumed   # korjattu 30.11.2026 (oli olohuone_energy, jota ei ole)
+          tanaan: "{{ now().date() | string }}"
+          p0: >
+            {% set p = state_attr('sensor.ilp_seuranta', 'paiva') or {} %}
+            {{ p if p.get('pvm') == tanaan else {'pvm': tanaan} }}
+          tila: "{{ states('climate.olohuone') }}"
+          huone: "{{ states('sensor.ilp_huonelampo') | float(none) }}"
+          # älyohjauksen laskema tavoite selitteestä ("Tavoite 20.5 °C = ..."); pumpun oma asetus
+          # jää pumpun ollessa pois päältä vanhaksi, joten sitä käytetään vain varalla
+          tavoite: >
+            {% set m = states('input_text.ilma_selite') | regex_findall('^Tavoite (-?[0-9.]+)') %}
+            {{ m[0] | float if m else state_attr('climate.olohuone', 'temperature') | float(none) }}
+          ulko: "{{ states('sensor.f470_r_3x400v_outdoor_temperature') | float(none) }}"
+          hinta_k: >
+            {% set s = states('input_text.ilma_selite') %}
+            {% set m = s | regex_findall('hinta (-?[0-9.]+)') %}
+            {{ m[0] | float(0) if m else 0 }}
+          e_nyt: "{{ states(ENERGIA) | float(none) }}"
+          hinta: "{{ states('sensor.sahkon_kokonaishinta') | float(0) }}"
+          paiva: >
+            {% set p = dict(p0) %}
+            {% if trigger.id == 'minuutti' %}
+              {% set lammittaa = tila == 'heat' %}
+              {% set p = dict(p, min=p.get('min', 0) + 1, heat=p.get('heat', 0) + (1 if lammittaa else 0)) %}
+              {% if huone is number %}
+                {% set p = dict(p, s_sum=p.get('s_sum', 0) + huone, s_n=p.get('s_n', 0) + 1) %}
+              {% endif %}
+              {% if ulko is number %}
+                {% set p = dict(p, u_sum=p.get('u_sum', 0) + ulko, u_n=p.get('u_n', 0) + 1) %}
+              {% endif %}
+              {% if lammittaa and tavoite is number %}
+                {% set p = dict(p, t_sum=p.get('t_sum', 0) + tavoite, t_n=p.get('t_n', 0) + 1) %}
+              {% endif %}
+              {% if huone is number and tavoite is number and tila in ['heat', 'off'] %}
+                {% set p = dict(p, kylma=p.get('kylma', 0) + (1 if huone < tavoite - 0.5 else 0),
+                                lammin=p.get('lammin', 0) + (1 if huone > tavoite + 1.0 else 0)) %}
+              {% endif %}
+              {% if is_state('input_boolean.ilma_seuranta', 'on') and hinta_k < 0 %}
+                {% set p = dict(p, saasto=p.get('saasto', 0) + 1) %}
+              {% endif %}
+              {% if e_nyt is number %}
+                {% set ed = p.get('e_ed') %}
+                {% set de = (e_nyt - ed) if ed is number and e_nyt >= ed and e_nyt - ed < 1 else 0 %}
+                {% set p = dict(p, e_ed=e_nyt, kwh=p.get('kwh', 0) + de, eur=p.get('eur', 0) + de * hinta / 100) %}
+              {% endif %}
+            {% elif trigger.id == 'sammutus' %}
+              {% set p = dict(p, sammutukset=p.get('sammutukset', 0) + 1) %}
+            {% elif trigger.id == 'pika' %}
+              {% set p = dict(p, pika=p.get('pika', 0) + 1) %}
+            {% endif %}
+            {{ p }}
+          historia: >
+            {% set h = state_attr('sensor.ilp_seuranta', 'historia') or [] %}
+            {% if trigger.id == 'paivan_loppu' %}
+              {% set p = paiva %}
+              {% set rivi = {
+                'pvm': tanaan,
+                'ulko': ((p.get('u_sum', 0) / p.u_n) | round(1)) if p.get('u_n', 0) > 0 else none,
+                'sisa': ((p.get('s_sum', 0) / p.s_n) | round(1)) if p.get('s_n', 0) > 0 else none,
+                'tavoite': ((p.get('t_sum', 0) / p.t_n) | round(1)) if p.get('t_n', 0) > 0 else none,
+                'ilp_h': (p.get('heat', 0) / 60) | round(1),
+                'nibe_lam_h': states('sensor.nibe_kompressori_lammitys_tanaan') | float(0) | round(1),
+                'kylma_min': p.get('kylma', 0), 'lammin_min': p.get('lammin', 0),
+                'saasto_min': p.get('saasto', 0),
+                'sammutukset': p.get('sammutukset', 0), 'pika': p.get('pika', 0),
+                'kwh': (p.get('kwh') | round(2)) if p.get('kwh') is number else none,
+                'eur': (p.get('eur') | round(2)) if p.get('eur') is number else none} %}
+              {{ ([rivi] + (h | rejectattr('pvm', 'eq', tanaan) | list))[:180] }}
+            {% else %}{{ h }}{% endif %}
+    sensor:
+      - name: ILP seuranta
+        unique_id: ilp_seuranta
+        icon: mdi:heat-pump
+        unit_of_measurement: min
+        state: "{{ paiva.get('heat', 0) }}"
+        attributes:
+          paiva: "{{ paiva }}"
+          historia: "{{ historia }}"
+
+automation:
+  - alias: ILP-seuranta - oletukset
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ilp_seuranta_alustettu
+        state: "off"
+    actions:
+      - action: input_number.set_value
+        target: { entity_id: input_number.ilp_suodatin_vali }
+        data: { value: 21 }
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.ilp_suodatin_puhdistettu }
+        data: { date: "{{ now().date() }}" }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.ilp_seuranta_alustettu }
+
+  # Vikavahti: lämmittää, mutta huone viilenee
+  - alias: ILP-seuranta - vikavahti
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/10"
+    variables:
+      huone: "{{ states('sensor.ilp_huonelampo') | float(none) }}"
+      tavoite: >
+        {% set m = states('input_text.ilma_selite') | regex_findall('^Tavoite (-?[0-9.]+)') %}
+        {{ m[0] | float if m else state_attr('climate.olohuone', 'temperature') | float(none) }}
+      muutos: "{{ states('sensor.ilp_huonelampo_muutos_1_h') | float(0) }}"
+      vika: >
+        {{ is_state('climate.olohuone', 'heat') and not is_state('input_boolean.ilp_tehostus', 'on')
+           and huone is number and tavoite is number
+           and muutos <= -0.5 and huone <= tavoite - 0.5 }}
+    actions:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ vika and is_state('input_boolean.ilp_vikavahti_ilmoitettu', 'off') }}"
+            sequence:
+              - action: input_boolean.turn_on
+                target: { entity_id: input_boolean.ilp_vikavahti_ilmoitettu }
+              - action: notify.tomi
+                data:
+                  title: "Ilmalämpöpumppu ei lämmitä?"
+                  message: >
+                    Pumppu on lämmitystilassa, mutta huone on viilentynyt {{ (muutos | abs) | round(1) }} °C
+                    tunnissa ja on nyt {{ huone | round(1) }} °C (tavoite {{ tavoite }} °C).
+                    Tarkista ulkoyksikkö (lumi, jää) ja MELCloud.
+                  data:
+                    tag: ilp_vikavahti
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ is_state('input_boolean.ilp_vikavahti_ilmoitettu', 'on') and huone is number
+                     and tavoite is number and huone > tavoite - 0.3 }}
+            sequence:
+              - action: input_boolean.turn_off
+                target: { entity_id: input_boolean.ilp_vikavahti_ilmoitettu }
+              - action: notify.tomi
+                data:
+                  message: clear_notification
+                  data:
+                    tag: ilp_vikavahti
+
+  - alias: ILP-seuranta - ulkoyksikön kuittauksen nollaus
+    mode: single
+    triggers:
+      - trigger: time
+        at: "00:01:00"
+    actions:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.ilp_ulkoyksikko_kuitattu }
+
+script:
+  ilp_suodatin_puhdistettu:
+    alias: ILP-suodatin puhdistettu
+    icon: mdi:air-filter
+    sequence:
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.ilp_suodatin_puhdistettu }
+        data: { date: "{{ now().date() }}" }

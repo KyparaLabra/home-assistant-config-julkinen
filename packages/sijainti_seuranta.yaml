@@ -1,0 +1,63 @@
+# PUHELINTEN SIJAINNIN SEURANTA: VIRHEELLISET POISSAOLOT
+# Tallenna: /config/packages/sijainti_seuranta.yaml
+#
+# Epätarkka GPS-sijainti voi heittää puhelimen hetkeksi kotivyöhykkeen ulkopuolelle,
+# jolloin henkilö näkyy muutaman sekunnin "poissa" ja palaa heti "kotona"-tilaan.
+# Tämä anturi laskee tällaiset alle 2 minuutin poissaolot henkilöittäin (nollautuu
+# keskiyöllä). Tabletin Koti-sivun huomioissa näkyy päivän määrä ja pisin kesto.
+#
+# Kotoa lähtöön reagoivat automaatiot odottavat 2 minuuttia ennen kuin reagoivat,
+# joten nämä virheet eivät laukaise niitä (automations.yaml, tabletti_naytto.yaml;
+# tv.yaml ja imuri.yaml odottavat jo 10 min).
+#
+#   sensor.sijainnin_virhepoissaolot   tila = virheellisiä poissaoloja tänään (kaikki yhteensä)
+#                                       attribuutit: tomi, puoliso: {n, pisin_s, viimeisin}
+
+template:
+  - triggers:
+      - trigger: state
+        entity_id: [person.tomi, person.puoliso]
+        from: not_home
+        to: home
+        id: palasi
+      - trigger: time
+        at: "00:00:00"
+        id: nollaa
+    sensor:
+      - name: Sijainnin virhepoissaolot
+        unique_id: sijainnin_virhepoissaolot
+        icon: mdi:map-marker-question-outline
+        unit_of_measurement: kpl
+        state: >
+          {% set ns = namespace(n=0) %}
+          {% for h in ['tomi', 'puoliso'] %}
+            {% set d = this.attributes.get(h) or {} %}
+            {% set n = 0 if trigger.id == 'nollaa' else d.get('n', 0) %}
+            {% if trigger.id == 'palasi' and trigger.entity_id == 'person.' ~ h
+                  and (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() < 120 %}
+              {% set n = n + 1 %}
+            {% endif %}
+            {% set ns.n = ns.n + n %}
+          {% endfor %}
+          {{ ns.n }}
+        attributes:
+          tomi: >
+            {% set d = this.attributes.get('tomi') or {} %}
+            {% if trigger.id == 'nollaa' %}{{ {'n': 0, 'pisin_s': 0, 'viimeisin': none} }}
+            {% elif trigger.entity_id == 'person.tomi' %}
+              {% set kesto = (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() | round(0) | int %}
+              {% if kesto < 120 %}
+                {{ {'n': d.get('n', 0) + 1, 'pisin_s': [d.get('pisin_s', 0), kesto] | max,
+                    'viimeisin': now().strftime('%H.%M') ~ ' (' ~ kesto ~ ' s)'} }}
+              {% else %}{{ d if d else {'n': 0, 'pisin_s': 0, 'viimeisin': none} }}{% endif %}
+            {% else %}{{ d if d else {'n': 0, 'pisin_s': 0, 'viimeisin': none} }}{% endif %}
+          puoliso: >
+            {% set d = this.attributes.get('puoliso') or {} %}
+            {% if trigger.id == 'nollaa' %}{{ {'n': 0, 'pisin_s': 0, 'viimeisin': none} }}
+            {% elif trigger.entity_id == 'person.puoliso' %}
+              {% set kesto = (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() | round(0) | int %}
+              {% if kesto < 120 %}
+                {{ {'n': d.get('n', 0) + 1, 'pisin_s': [d.get('pisin_s', 0), kesto] | max,
+                    'viimeisin': now().strftime('%H.%M') ~ ' (' ~ kesto ~ ' s)'} }}
+              {% else %}{{ d if d else {'n': 0, 'pisin_s': 0, 'viimeisin': none} }}{% endif %}
+            {% else %}{{ d if d else {'n': 0, 'pisin_s': 0, 'viimeisin': none} }}{% endif %}

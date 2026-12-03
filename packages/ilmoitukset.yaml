@@ -1,0 +1,52 @@
+# ILMOITUSTEN VASTAANOTTAJAT YHDESSÄ PAIKASSA
+# Tallenna: /config/packages/ilmoitukset.yaml
+#
+# Kaikki paketit lähettävät ilmoitukset näiden kautta. Kun puhelin tai tabletti vaihtuu,
+# muutos tehdään vain tähän tiedostoon.
+#   notify.tomi              Tomin puhelin
+#   notify.puoliso           Janeten puhelin
+#   script.tabletti_puhu     seinätabletti sanoo viestin ääneen (kenttä: viesti)
+# Ilmoitusten napit, tunnisteet (tag) ja poistot (clear_notification) toimivat ryhmän läpi
+# samoin kuin suoraan puhelimeen lähetettäessä.
+
+notify:
+  - platform: group
+    name: tomi
+    services:
+      - action: mobile_app_sm_s948b
+  - platform: group
+    name: puoliso
+    services:
+      - action: mobile_app_janeten_puhelin
+
+script:
+  tabletti_puhu:
+    alias: Tabletti puhuu
+    icon: mdi:account-voice
+    mode: queued
+    fields:
+      viesti:
+        description: Ääneen sanottava teksti
+        example: Huomio. Kiuas on vielä päällä.
+    sequence:
+      # Jos tabletti (Fully Kiosk) ei vastaa, viesti menee Tomin puhelimeen, ettei hälytys katoa.
+      # HUOM (30.11.2026): notify-entiteetin tila on 'unknown', kunnes sen kautta on lähetetty viesti
+      # (esim. integraation uudelleenasennuksen jälkeen). has_value() piti sitä poissa olevana, joten
+      # nyt tarkistetaan vain 'unavailable'.
+      # Sama tag korvaa edellisen ilmoituksen, joten toistuva hälytys ei täytä puhelinta.
+      - if:
+          - condition: template
+            value_template: "{{ states('notify.kayttajan_tomi_tab_s9_fe_text_to_speech') != 'unavailable' }}"
+        then:
+          - action: notify.send_message
+            target: { entity_id: notify.kayttajan_tomi_tab_s9_fe_text_to_speech }   # Fully Kiosk -tabletin puhe
+            data:
+              message: "{{ viesti }}"
+        else:
+          - action: notify.tomi
+            data:
+              title: "Tabletti ei vastaa"
+              message: "{{ viesti }}"
+              data:
+                tag: tabletti_puhu
+                channel: Tabletin puhe (varalla)

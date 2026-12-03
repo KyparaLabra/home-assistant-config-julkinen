@@ -1,0 +1,112 @@
+# ILMALÄMPÖPUMPUN PUHALLUS JA LAMELLIT (lisätty 26.11.2026)
+# Tallenna: /config/packages/ilp_puhallus.yaml
+#
+# Miksi: lämmin ilma nousee kattoon ja sisäyksikön anturi on yläosassa. Pienellä puhalluksella
+# anturi luulee huoneen lämmenneen ja pumppu hiljentää, vaikka muu talo on viileämpi.
+# Suurempi ilmavirta sekoittaa ilman, levittää lämmön kauemmas ja parantaa hyötysuhdetta
+# hieman (matalampi lauhtumislämpötila). Lamellit alas: lämmin ilma kulkee lattiaa pitkin.
+#
+# Kun pumppu lämmittää (heat):
+#   pikalämmitys (input_boolean.ilp_tehostus)      -> puhallus 5
+#   yö: klo 23 – herätys − 30 min (ei herätystä: 6.00) -> yöpuhallus (oletus auto, hiljainen)
+#   muuten                                         -> päiväpuhallus (oletus 3)
+#   pystylamelli aina lämmityksen asentoon (oletus 4, alaviisto)
+# Tarkistetaan tilan muuttuessa ja 30 min välein (kaukosäätimellä tehty muutos palautuu).
+# Pois päältä: input_boolean.ilp_puhallus_ohjaus (ILP-asetukset tabletilla).
+# Vaikutuksen arviointi: vertaa MELCloudin energiaa ja NIBEn kulutusta viikko ennen ja jälkeen.
+
+input_boolean:
+  ilp_puhallus_ohjaus:
+    name: Ohjaa ILP:n puhallusta ja lamelleja
+    icon: mdi:fan-auto
+  ilp_puhallus_alustettu:
+    name: ILP-puhalluksen oletukset asetettu
+
+input_select:
+  ilp_puhallus_paiva:
+    name: ILP puhallus päivällä
+    options: ["auto", "1", "2", "3", "4", "5"]
+    icon: mdi:fan
+  ilp_puhallus_yo:
+    name: ILP puhallus yöllä
+    options: ["auto", "1", "2", "3", "4", "5"]
+    icon: mdi:fan-chevron-down
+  ilp_lamelli_lammitys:
+    name: ILP pystylamelli lämmityksellä
+    options: ["auto", "1_up", "2", "3", "4", "5_down", "swing"]
+    icon: mdi:arrow-down-bold-box-outline
+
+template:
+  - sensor:
+      - name: ILP puhallus tavoite
+        unique_id: ilp_puhallus_tavoite
+        icon: mdi:fan
+        state: >
+          {% if is_state('input_boolean.ilp_tehostus', 'on') %}5
+          {% else %}
+            {% set h = states('sensor.heratys_tanaan') %}
+            {% set loppu = (today_at(h) - timedelta(minutes=30)) if h != 'ei' else today_at('06:00') %}
+            {% set yo = now() >= today_at('23:00') or now() < loppu %}
+            {{ states('input_select.ilp_puhallus_yo') if yo else states('input_select.ilp_puhallus_paiva') }}
+          {% endif %}
+
+automation:
+  - alias: ILP puhallus - oletukset
+    id: ilp_puhallus_oletukset
+    triggers:
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ilp_puhallus_alustettu
+        state: "off"
+    actions:
+      - action: input_select.select_option
+        target: { entity_id: input_select.ilp_puhallus_paiva }
+        data: { option: "3" }
+      - action: input_select.select_option
+        target: { entity_id: input_select.ilp_puhallus_yo }
+        data: { option: "auto" }
+      - action: input_select.select_option
+        target: { entity_id: input_select.ilp_lamelli_lammitys }
+        data: { option: "4" }
+      - action: input_boolean.turn_on
+        target: { entity_id: [input_boolean.ilp_puhallus_ohjaus, input_boolean.ilp_puhallus_alustettu] }
+
+  - alias: ILP puhallus - ohjaus
+    id: ilp_puhallus_ohjaus
+    mode: queued
+    max: 3
+    triggers:
+      - trigger: state
+        entity_id: sensor.ilp_puhallus_tavoite
+      - trigger: state
+        entity_id: [climate.olohuone, input_select.ilp_lamelli_lammitys, input_boolean.ilp_puhallus_ohjaus]
+      - trigger: time_pattern
+        minutes: "/30"
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ilp_puhallus_ohjaus
+        state: "on"
+      - condition: state
+        entity_id: climate.olohuone
+        state: heat
+    actions:
+      - variables:
+          puhallus: "{{ states('sensor.ilp_puhallus_tavoite') | trim }}"
+          lamelli: "{{ states('input_select.ilp_lamelli_lammitys') }}"
+      - if: "{{ puhallus in state_attr('climate.olohuone', 'fan_modes') | default([], true) and state_attr('climate.olohuone', 'fan_mode') != puhallus }}"
+        then:
+          - action: climate.set_fan_mode
+            target: { entity_id: climate.olohuone }
+            data: { fan_mode: "{{ puhallus }}" }
+            continue_on_error: true
+          - delay: "00:00:05"
+      - if: "{{ lamelli in state_attr('climate.olohuone', 'swing_modes') | default([], true) and state_attr('climate.olohuone', 'swing_mode') != lamelli }}"
+        then:
+          - action: climate.set_swing_mode
+            target: { entity_id: climate.olohuone }
+            data: { swing_mode: "{{ lamelli }}" }
+            continue_on_error: true

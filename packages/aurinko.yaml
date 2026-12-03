@@ -1,0 +1,61 @@
+# AURINKO: TÄMÄN PÄIVÄN NOUSU, LASKU JA HÄMÄRÄT (tablettinäkymän Koti-sivu, Kalenteri-laatikko)
+# Tallenna: /config/packages/aurinko.yaml
+#
+# sun.sun kertoo vain SEURAAVAT tapahtumat (esim. auringonnousun jälkeen next_rising on jo
+# huomisen nousu). Tämä anturi tallentaa keskiyön jälkeen päivän ajat, jolloin kaikki
+# seuraavat tapahtumat ovat tältä päivältä. Jos Home Assistant käynnistyy kesken päivän,
+# jo menneen tapahtuman aika arvioidaan huomisesta (- 24 h, virhe muutama minuutti).
+#
+# Hämärä = porvarillinen hämärä (aurinko 6° horisontin alla): ulkona näkee vielä ilman
+# valoja. Merenkulullinen (12°) ja tähtitieteellinen (18°) hämärä tulevat Sun2-integraatiosta
+# (HACS: pnbruckner/ha-sun2). Kortti etsii Sun2:n entiteetit automaattisesti
+# (*_nautical_dawn, *_nautical_dusk, *_astronomical_dawn, *_astronomical_dusk); ne ovat
+# Sun2:ssa oletuksena pois käytöstä, joten ne pitää ottaa käyttöön integraation
+# entiteettilistasta. Jos tähtitieteellistä hämärää ei ole (kesäyöt), näkyy "ei".
+#
+#   sensor.aurinko_tanaan   tila = päivän pituus (min)
+#                           attribuutit: aamuhamara, nousu, keskipaiva, lasku, iltahamara
+#                                        (aikaleima s), pituus_eilen (min)
+
+template:
+  - triggers:
+      - trigger: time
+        at: "00:00:30"
+        id: keskiyo
+      - trigger: homeassistant
+        event: start
+        id: kaynnistys
+      - trigger: event
+        event_type: event_template_reloaded
+        id: kaynnistys
+    actions:
+      - variables:
+          a: >
+            {% set paiva = now().date() %}
+            {% set ns = namespace(d={}) %}
+            {% for k, attr in [('aamuhamara', 'next_dawn'), ('nousu', 'next_rising'), ('keskipaiva', 'next_noon'),
+                               ('lasku', 'next_setting'), ('iltahamara', 'next_dusk')] %}
+              {% set t = state_attr('sun.sun', attr) | as_datetime %}
+              {% if t is not none %}
+                {% set t = t | as_local %}
+                {% set t = t - timedelta(days=1) if t.date() > paiva else t %}
+                {% set ns.d = dict(ns.d, **{k: t.timestamp() | round(0) | int}) %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.d }}
+    sensor:
+      - name: Aurinko tanaan
+        unique_id: aurinko_tanaan
+        icon: mdi:weather-sunset
+        unit_of_measurement: min
+        state: >
+          {{ ((a.lasku - a.nousu) / 60) | round(0) | int if a.get('lasku') and a.get('nousu') and a.lasku > a.nousu else 0 }}
+        attributes:
+          aamuhamara: "{{ a.get('aamuhamara') }}"
+          nousu: "{{ a.get('nousu') }}"
+          keskipaiva: "{{ a.get('keskipaiva') }}"
+          lasku: "{{ a.get('lasku') }}"
+          iltahamara: "{{ a.get('iltahamara') }}"
+          # eilisen päivän pituus: keskiyöllä edellinen tila, muuten säilytetään
+          pituus_eilen: >
+            {{ this.state | int(0) if trigger.id == 'keskiyo' else this.attributes.get('pituus_eilen') }}

@@ -1,0 +1,104 @@
+# PÖRSSISÄHKÖN HINNAN OSAT -KAAVIO (KypäräLabra)
+# Vaatii: ApexCharts Card (HACS -> Frontend -> "apexcharts-card") ja paketin
+# porssisahko_kaavio.yaml. Lisää kojelautaan: Muokkaa -> Lisää kortti -> Manuaalinen
+# -> liitä tämä kokonaan.
+#
+# Pylvään korkeus = kokonaishinta. Napauta pylvästä: näet vartin hinnan osat.
+type: custom:apexcharts-card
+graph_span: 2d
+span: { start: day }
+now: { show: true, label: nyt }
+header: { show: true, title: "Sähkön hinta tänään ja huomenna (c/kWh)" }
+stacked: true
+apex_config:
+  chart: { height: 300, stacked: true }
+  # Akseli suoraan ApexChartsille: kortin oma yaxis tekisi jokaiselle sarjalle oman
+  # akselin, jolloin pinotut pylväät leikkautuisivat.
+  yaxis: { tickAmount: 5, forceNiceScale: true, decimalsInFloat: 0 }
+  legend: { show: true, position: bottom }
+  plotOptions: { bar: { columnWidth: "90%" } }
+  dataLabels: { enabled: false }
+  grid: { strokeDashArray: 3 }
+  xaxis: { labels: { datetimeFormatter: { hour: "HH", day: "dd.MM." } } }
+  tooltip:
+    shared: true
+    intersect: false
+    custom: |
+      EVAL:function({ series, dataPointIndex, w }) {
+        const t = w.globals.seriesX[0][dataPointIndex];
+        if (t === undefined) return '';
+        const klo = (ms) => new Date(ms).toLocaleTimeString('fi-FI', { timeZone: 'Europe/Helsinki', hour: '2-digit', minute: '2-digit' });
+        const c = (v) => (Math.round(v * 100) / 100).toFixed(2).replace('.', ',');
+        let yht = 0, rivit = '';
+        [3, 2, 1, 0].forEach((i) => {
+          const v = series[i][dataPointIndex] || 0;
+          yht += v;
+          rivit += '<tr><td>' + w.globals.seriesNames[i] + '</td><td style="text-align:right;padding-left:14px">' + c(v) + '</td></tr>';
+        });
+        return '<div style="padding:8px 10px;font-size:13px"><b>klo ' + klo(t - 450000) + '–' + klo(t + 450000) + '</b><table>' + rivit
+          + '<tr><td><b>Yhteensä</b></td><td style="text-align:right;padding-left:14px"><b>' + c(yht) + ' c/kWh</b></td></tr></table></div>';
+      }
+# Jokainen sarja laskee oman osansa samoista hinnoista. Ainoa ero sarjojen välillä on
+# rivi "const osa = ...". Vartti i sijoitetaan vuorokauden alusta; kesäaikapäivinä
+# (23 h / 25 h) klo 4 jälkeisiä vartteja siirretään tunnilla.
+series:
+  - entity: sensor.porssisahko_hinnat
+    name: Siirto
+    type: column
+    stack_group: hinta
+    color: "#7F77DD"
+    show: { in_header: false, legend_value: false }
+    data_generator: |
+      const a = entity.attributes, alv = (+a.alv || 0) / 100;
+      const osa = (p) => +a.siirto || 0;
+      const paikka = (alku, loppu, i) => { const h = Math.floor(i / 4); let t = alku + i * 900000; if (h >= 4) t += (loppu - alku) - 86400000; return t + 450000; };
+      const out = [];
+      const lisaa = (l, alku, loppu) => (l || []).forEach((p, i) => { if (p !== null && alku && loppu) out.push([paikka(+alku, +loppu, i), Math.round(osa(p) * 100) / 100]); });
+      lisaa(a.tanaan, a.tanaan_alku, a.huomenna_alku);
+      lisaa(a.huomenna, a.huomenna_alku, a.ylihuomenna_alku);
+      return out;
+  - entity: sensor.porssisahko_hinnat
+    name: Sähkövero
+    type: column
+    stack_group: hinta
+    color: "#888780"
+    show: { in_header: false, legend_value: false }
+    data_generator: |
+      const a = entity.attributes, alv = (+a.alv || 0) / 100;
+      const osa = (p) => +a.vero || 0;
+      const paikka = (alku, loppu, i) => { const h = Math.floor(i / 4); let t = alku + i * 900000; if (h >= 4) t += (loppu - alku) - 86400000; return t + 450000; };
+      const out = [];
+      const lisaa = (l, alku, loppu) => (l || []).forEach((p, i) => { if (p !== null && alku && loppu) out.push([paikka(+alku, +loppu, i), Math.round(osa(p) * 100) / 100]); });
+      lisaa(a.tanaan, a.tanaan_alku, a.huomenna_alku);
+      lisaa(a.huomenna, a.huomenna_alku, a.ylihuomenna_alku);
+      return out;
+  - entity: sensor.porssisahko_hinnat
+    name: Ostohinta + marginaali
+    type: column
+    stack_group: hinta
+    color: "#378ADD"
+    show: { in_header: false, legend_value: false }
+    data_generator: |
+      const a = entity.attributes, alv = (+a.alv || 0) / 100;
+      const osa = (p) => p;
+      const paikka = (alku, loppu, i) => { const h = Math.floor(i / 4); let t = alku + i * 900000; if (h >= 4) t += (loppu - alku) - 86400000; return t + 450000; };
+      const out = [];
+      const lisaa = (l, alku, loppu) => (l || []).forEach((p, i) => { if (p !== null && alku && loppu) out.push([paikka(+alku, +loppu, i), Math.round(osa(p) * 100) / 100]); });
+      lisaa(a.tanaan, a.tanaan_alku, a.huomenna_alku);
+      lisaa(a.huomenna, a.huomenna_alku, a.ylihuomenna_alku);
+      return out;
+  - entity: sensor.porssisahko_hinnat
+    name: ALV
+    type: column
+    stack_group: hinta
+    color: "#EF9F27"
+    show: { in_header: false, legend_value: false }
+    data_generator: |
+      const a = entity.attributes, alv = (+a.alv || 0) / 100;
+      const osa = (p) => (p + (+a.siirto || 0) + (+a.vero || 0)) * alv;
+      const paikka = (alku, loppu, i) => { const h = Math.floor(i / 4); let t = alku + i * 900000; if (h >= 4) t += (loppu - alku) - 86400000; return t + 450000; };
+      const out = [];
+      const lisaa = (l, alku, loppu) => (l || []).forEach((p, i) => { if (p !== null && alku && loppu) out.push([paikka(+alku, +loppu, i), Math.round(osa(p) * 100) / 100]); });
+      lisaa(a.tanaan, a.tanaan_alku, a.huomenna_alku);
+      lisaa(a.huomenna, a.huomenna_alku, a.ylihuomenna_alku);
+      return out;

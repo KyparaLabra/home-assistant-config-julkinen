@@ -1,0 +1,648 @@
+# PUHELINNÄKYMÄ (pystyasento, yksi sarake) – välilehdet: Koti, Valot, Auto, Lämpö, Turva
+# Tallenna: /config/dashboards/puhelin.yaml
+#
+# Sama sisältö molempiin puhelimiin. Käyttää samoja sensoreita kuin tablettinäkymä
+# (sensor.tabletti_*, packages/tabletti.yaml), joten tekstit ja värit ovat samat.
+# Koti-välilehden ylälaidassa yleisimmät toiminnot: valot ja auton lämmitys.
+# Tarvitsee HACS-kortit: Mushroom ja ApexCharts Card.
+#
+# Puhelimen oletusnäkymäksi: Home Assistant -sovellus -> Profiili -> Kojelauta: Puhelin
+# (asetus on laitekohtainen, joten tabletti pysyy omassa näkymässään).
+
+title: Puhelin
+
+views:
+
+  # =====================================================================
+  # KOTI: huomiot, pikatoiminnot (valot, auto), tilannekatsaus
+  # =====================================================================
+  - title: Koti
+    path: koti
+    icon: mdi:home
+    type: sections
+    max_columns: 1
+    sections:
+      - type: grid
+        cards:
+          # Huomiot: näkyy vain, kun on asiaa
+          - type: markdown
+            grid_options: { columns: full }
+            content: |
+              {% for h in states('sensor.tabletti_huomiot').split(' | ') %}
+              <ha-alert alert-type="warning">{{ h }}</ha-alert>
+              {% endfor %}
+            visibility:
+              - condition: state
+                entity: sensor.tabletti_huomiot
+                state_not: "ok"
+
+          # ---------- Auton lämmitys ----------
+          - &auto_lammita
+            type: custom:mushroom-template-card
+            primary: Lämmitä auto
+            secondary: Sammuu itsestään 30 min kuluttua
+            icon: mdi:car-seat-heater
+            icon_color: orange
+            color: orange
+            fill_container: true
+            grid_options: { columns: 6 }
+            tap_action:
+              action: perform-action
+              perform_action: script.tabletti_tesla_lammita
+              confirmation: { text: "Käynnistetäänkö auton lämmitys nyt?" }
+            visibility:
+              - condition: state
+                entity: climate.rutinoffi_ilmasto
+                state_not: heat_cool
+          - &auto_sammuta
+            type: custom:mushroom-template-card
+            primary: Auto lämpenee
+            secondary: Napauta sammuttaaksesi
+            icon: mdi:car-off
+            icon_color: deep-orange
+            color: deep-orange
+            fill_container: true
+            grid_options: { columns: 6 }
+            tap_action:
+              action: perform-action
+              perform_action: script.tabletti_tesla_sammuta
+              confirmation: { text: "Sammutetaanko auton lämmitys?" }
+            visibility:
+              - condition: state
+                entity: climate.rutinoffi_ilmasto
+                state: heat_cool
+          - &valot_pois
+            type: custom:mushroom-template-card
+            primary: Valot pois
+            secondary: "{{ states('sensor.tabletti_valot') }}"
+            icon: mdi:lightbulb-group-off
+            icon_color: grey
+            color: grey
+            fill_container: true
+            grid_options: { columns: 6 }
+            tap_action:
+              action: perform-action
+              perform_action: light.turn_off
+              target:
+                entity_id:
+                  - light.makuuhuone_makuuhuone
+                  - light.makuuhuone_janeten_yovalo
+                  - light.makuuhuone_tomin_yovalo
+                  - light.tyohuone_tyohuone
+                  - light.tyohuone_tyohuone_poytalamppu
+                  - light.vierashuone_vierashuone
+                  - light.vierashuone_vierashuone_poytalamppu
+                  - light.ruokailutila_ruokailutila
+                  - light.autokatos_valonheitin
+                  - light.etuovi_valonheitin
+              confirmation: { text: "Sammutetaanko kaikki valot?" }
+          # Esilämmysmuistutus (näkyy vain, kun muistutus on päällä)
+          - type: custom:mushroom-template-card
+            primary: Ota auton esilämmitys käyttöön
+            secondary: >
+              {% set p = ['ma','ti','ke','to','pe','la','su'][(now() + timedelta(days=1 if now().hour >= 12 else 0)).weekday()] %}
+              Auto lämmin klo {{ states('input_datetime.auto_valmis_' ~ p)[:5] | replace(':', '.') }}
+            icon: mdi:car-clock
+            icon_color: orange
+            color: orange
+            fill_container: true
+            grid_options: { columns: full }
+            tap_action:
+              action: perform-action
+              perform_action: script.tesla_esilammitys_huomenna
+              confirmation: { text: "Otetaanko auton esilämmitys käyttöön huomisaamuksi?" }
+            visibility:
+              - condition: state
+                entity: input_boolean.tesla_lamm_muistutus
+                state: "on"
+
+          # ---------- Valot: napauta = päälle/pois, pitkä painallus = kirkkaus ----------
+          - type: heading
+            heading: Valot
+            heading_style: subtitle
+            icon: mdi:lightbulb-group
+            tap_action: { action: navigate, navigation_path: /dashboard-puhelin/valot }
+          - &pikavalo
+            type: tile
+            entity: light.makuuhuone_makuuhuone
+            name: Makuuhuone
+            icon: mdi:bed-king-outline
+            tap_action: { action: toggle }
+            icon_tap_action: { action: toggle }
+            hold_action: { action: more-info }
+            grid_options: { columns: 6 }
+          - <<: *pikavalo
+            entity: light.ruokailutila_ruokailutila
+            name: Luster
+            icon: mdi:chandelier
+          - <<: *pikavalo
+            entity: light.tyohuone_tyohuone
+            name: Työhuone
+            icon: mdi:desk
+          - <<: *pikavalo
+            entity: light.vierashuone_vierashuone
+            name: Vierashuone
+            icon: mdi:bed-outline
+          - <<: *pikavalo
+            entity: light.makuuhuone_tomin_yovalo
+            name: Tomin yövalo
+            icon: mdi:lamp
+          - <<: *pikavalo
+            entity: light.makuuhuone_janeten_yovalo
+            name: Janeten yövalo
+            icon: mdi:lamp
+          - <<: *pikavalo
+            entity: light.etuovi_valonheitin
+            name: Etuovi
+            icon: mdi:light-flood-down
+          - <<: *pikavalo
+            entity: light.autokatos_valonheitin
+            name: Autokatos
+            icon: mdi:light-flood-down
+
+          # ---------- Tilannekatsaus ----------
+          - type: heading
+            heading: Kotona nyt
+            heading_style: subtitle
+            icon: mdi:home-outline
+          - &kortti_tesla
+            type: custom:mushroom-template-card
+            entity: sensor.tabletti_tesla
+            primary: "{{ states('sensor.tabletti_tesla') }}"
+            secondary: "{{ state_attr('sensor.tabletti_tesla', 'toissijainen') }}"
+            icon: "{{ state_attr('sensor.tabletti_tesla', 'ikoni') }}"
+            icon_color: "{{ state_attr('sensor.tabletti_tesla', 'vari') }}"
+            color: "{{ state_attr('sensor.tabletti_tesla', 'vari') }}"
+            multiline_secondary: true
+            fill_container: true
+            grid_options: { columns: full }
+            tap_action: { action: navigate, navigation_path: /dashboard-puhelin/auto }
+          - &kortti_sahko
+            <<: *kortti_tesla
+            entity: sensor.tabletti_sahko
+            primary: "{{ states('sensor.tabletti_sahko') }}"
+            secondary: "{{ state_attr('sensor.tabletti_sahko', 'toissijainen') }}"
+            icon: "{{ state_attr('sensor.tabletti_sahko', 'ikoni') }}"
+            icon_color: "{{ state_attr('sensor.tabletti_sahko', 'vari') }}"
+            color: "{{ state_attr('sensor.tabletti_sahko', 'vari') }}"
+            tap_action: { action: navigate, navigation_path: /dashboard-puhelin/lampo }
+          - &kortti_lampo
+            <<: *kortti_tesla
+            entity: sensor.tabletti_lampo
+            primary: "{{ states('sensor.tabletti_lampo') }}"
+            secondary: "{{ state_attr('sensor.tabletti_lampo', 'toissijainen') }}"
+            icon: "{{ state_attr('sensor.tabletti_lampo', 'ikoni') }}"
+            icon_color: "{{ state_attr('sensor.tabletti_lampo', 'vari') }}"
+            color: "{{ state_attr('sensor.tabletti_lampo', 'vari') }}"
+            tap_action: { action: navigate, navigation_path: /dashboard-puhelin/lampo }
+          - &kortti_ovet
+            <<: *kortti_tesla
+            entity: sensor.tabletti_ovet
+            primary: "{{ states('sensor.tabletti_ovet') }}"
+            secondary: "{{ state_attr('sensor.tabletti_ovet', 'toissijainen') }}"
+            icon: "{{ state_attr('sensor.tabletti_ovet', 'ikoni') }}"
+            icon_color: "{{ state_attr('sensor.tabletti_ovet', 'vari') }}"
+            color: "{{ state_attr('sensor.tabletti_ovet', 'vari') }}"
+            tap_action: { action: navigate, navigation_path: /dashboard-puhelin/turva }
+          - <<: *kortti_tesla
+            entity: sensor.tabletti_sauna
+            primary: "{{ states('sensor.tabletti_sauna') }}"
+            secondary: "{{ state_attr('sensor.tabletti_sauna', 'toissijainen') }}"
+            icon: "{{ state_attr('sensor.tabletti_sauna', 'ikoni') }}"
+            icon_color: "{{ state_attr('sensor.tabletti_sauna', 'vari') }}"
+            color: "{{ state_attr('sensor.tabletti_sauna', 'vari') }}"
+            tap_action: { action: more-info }
+          - type: custom:mushroom-template-card
+            entity: vacuum.x60_ultra
+            primary: >
+              {% set t = {'cleaning': 'imuroi', 'docked': 'telakassa', 'returning': 'palaa telakkaan',
+                          'paused': 'tauolla', 'idle': 'odottaa', 'error': 'ongelma'} %}
+              Imuri {{ t.get(states(entity), states(entity)) }}
+            secondary: >
+              {% if is_state('binary_sensor.imuri_ongelma', 'on') %}{{ states('sensor.x60_ultra_error') }}
+              {%- elif is_state(entity, 'cleaning') %}{{ states('sensor.x60_ultra_current_room') }} · {{ states('sensor.x60_ultra_cleaning_progress') }} %
+              {%- else %}Akku {{ states('sensor.x60_ultra_battery_level') }} %{% endif %}
+            icon: mdi:robot-vacuum
+            icon_color: >
+              {% if is_state('binary_sensor.imuri_ongelma', 'on') %}red
+              {% elif is_state(entity, 'cleaning') %}teal
+              {% else %}grey{% endif %}
+            color: "{{ 'teal' if is_state(entity, 'cleaning') else 'grey' }}"
+            fill_container: true
+            grid_options: { columns: full }
+            tap_action: { action: more-info }
+
+  # =====================================================================
+  # VALOT: huoneittain, kirkkaus liukusäätimellä
+  # =====================================================================
+  - title: Valot
+    path: valot
+    icon: mdi:lightbulb-group
+    type: sections
+    max_columns: 1
+    sections:
+      - type: grid
+        cards:
+          - <<: *valot_pois
+            grid_options: { columns: full }
+          - type: heading
+            heading: Makuuhuone
+            heading_style: title
+            icon: mdi:bed-king-outline
+          - &huone
+            type: tile
+            entity: light.makuuhuone_makuuhuone
+            name: Koko makuuhuone
+            icon: mdi:lightbulb-group
+            tap_action: { action: toggle }
+            icon_tap_action: { action: toggle }
+            hold_action: { action: more-info }
+            features_position: bottom
+            features:
+              - type: light-brightness
+            grid_options: { columns: full }
+          - &valo
+            type: tile
+            entity: light.makuuhuone_tomin_yovalo
+            name: Tomin yövalo
+            icon: mdi:lamp
+            tap_action: { action: toggle }
+            icon_tap_action: { action: toggle }
+            hold_action: { action: more-info }
+            features_position: bottom
+            features:
+              - type: light-brightness
+            grid_options: { columns: 6 }
+          - <<: *valo
+            entity: light.makuuhuone_janeten_yovalo
+            name: Janeten yövalo
+
+          - type: heading
+            heading: Ruokailutila
+            heading_style: title
+            icon: mdi:silverware-fork-knife
+          - <<: *huone
+            entity: light.ruokailutila_ruokailutila
+            name: Luster
+            icon: mdi:chandelier
+
+          - type: heading
+            heading: Työhuone
+            heading_style: title
+            icon: mdi:desk
+          - <<: *huone
+            entity: light.tyohuone_tyohuone
+            name: Koko työhuone
+          - <<: *valo
+            entity: light.tyohuone_tyohuone_poytalamppu
+            name: Pöytälamppu
+            icon: mdi:desk-lamp
+            grid_options: { columns: full }
+
+          - type: heading
+            heading: Vierashuone
+            heading_style: title
+            icon: mdi:bed-outline
+          - <<: *huone
+            entity: light.vierashuone_vierashuone
+            name: Koko vierashuone
+          - <<: *valo
+            entity: light.vierashuone_vierashuone_poytalamppu
+            name: Pöytälamppu
+            icon: mdi:desk-lamp
+            grid_options: { columns: full }
+
+          - type: heading
+            heading: Ulkovalot
+            heading_style: title
+            icon: mdi:outdoor-lamp
+          - <<: *valo
+            entity: light.etuovi_valonheitin
+            name: Etuovi
+            icon: mdi:light-flood-down
+          - <<: *valo
+            entity: light.autokatos_valonheitin
+            name: Autokatos
+            icon: mdi:light-flood-down
+
+  # =====================================================================
+  # AUTO: lämmitys ja esilämmitys
+  # =====================================================================
+  - title: Auto
+    path: auto
+    icon: mdi:car-electric
+    type: sections
+    max_columns: 1
+    sections:
+      - type: grid
+        cards:
+          - <<: *kortti_tesla
+            tap_action: { action: none }
+          - <<: *auto_lammita
+            grid_options: { columns: full }
+          - <<: *auto_sammuta
+            grid_options: { columns: full }
+          - type: custom:mushroom-template-card
+            entity: sensor.auton_esilammitys_alkaa
+            primary: >
+              {% set a = states('sensor.auton_esilammitys_alkaa') %}
+              {% if a in ['unknown', 'unavailable', 'None', ''] %}Esilämmitystä ei ole ajastettu
+              {%- else %}{% set t = a | as_datetime | as_local %}
+              {%- set pv = ['ma', 'ti', 'ke', 'to', 'pe', 'la', 'su'][t.weekday()] %}
+              Seuraava lämmitys {{ 'tänään' if t.date() == now().date() else ('huomenna' if t.date() == (now() + timedelta(days=1)).date() else pv) }} klo {{ t.strftime('%H.%M') }}{% endif %}
+            secondary: >
+              {% set v = state_attr('sensor.auton_esilammitys_alkaa', 'valmis') %}
+              {% if v %}Auto lämmin klo {{ (v | as_datetime | as_local).strftime('%H.%M') }} · noin {{ states('sensor.auton_lammitysaika') }} min{% endif %}
+            icon: mdi:car-clock
+            icon_color: "{{ 'grey' if states('sensor.auton_esilammitys_alkaa') in ['unknown', 'unavailable'] else 'orange' }}"
+            color: "{{ 'grey' if states('sensor.auton_esilammitys_alkaa') in ['unknown', 'unavailable'] else 'orange' }}"
+            multiline_secondary: true
+            fill_container: true
+            grid_options: { columns: full }
+            tap_action: { action: none }
+          - type: heading
+            heading: Esilämmitys viikolla
+            heading_style: subtitle
+            icon: mdi:calendar-clock
+          - type: entities
+            grid_options: { columns: full }
+            entities:
+              - { entity: input_boolean.auto_lampo_ma, name: "Maanantai" }
+              - { entity: input_datetime.auto_valmis_ma, name: "  valmis klo" }
+              - { entity: input_boolean.auto_lampo_ti, name: "Tiistai" }
+              - { entity: input_datetime.auto_valmis_ti, name: "  valmis klo" }
+              - { entity: input_boolean.auto_lampo_ke, name: "Keskiviikko" }
+              - { entity: input_datetime.auto_valmis_ke, name: "  valmis klo" }
+              - { entity: input_boolean.auto_lampo_to, name: "Torstai" }
+              - { entity: input_datetime.auto_valmis_to, name: "  valmis klo" }
+              - { entity: input_boolean.auto_lampo_pe, name: "Perjantai" }
+              - { entity: input_datetime.auto_valmis_pe, name: "  valmis klo" }
+              - { entity: input_boolean.auto_lampo_la, name: "Lauantai" }
+              - { entity: input_datetime.auto_valmis_la, name: "  valmis klo" }
+              - { entity: input_boolean.auto_lampo_su, name: "Sunnuntai" }
+              - { entity: input_datetime.auto_valmis_su, name: "  valmis klo" }
+
+  # =====================================================================
+  # LÄMPÖ JA SÄHKÖ: ilmalämpöpumppu, sähkön hinta
+  # =====================================================================
+  - title: Lämpö
+    path: lampo
+    icon: mdi:heat-pump
+    type: sections
+    max_columns: 1
+    sections:
+      - type: grid
+        cards:
+          - <<: *kortti_lampo
+            tap_action: { action: none }
+          - type: thermostat
+            entity: climate.olohuone
+            name: Ilmalämpöpumppu
+            grid_options: { columns: full }
+          - &ilp_nappi
+            type: custom:mushroom-template-card
+            primary: ILP 30 min
+            secondary: Pikalämmitys
+            icon: mdi:heat-pump
+            icon_color: deep-orange
+            color: deep-orange
+            fill_container: true
+            grid_options: { columns: 6 }
+            tap_action:
+              action: perform-action
+              perform_action: script.ilp_tehostus
+              data: { minuutit: 30 }
+              confirmation: { text: "Käynnistetäänkö ilmalämpöpumppu puoleksi tunniksi?" }
+            visibility:
+              - condition: state
+                entity: input_boolean.ilp_tehostus
+                state_not: "on"
+          - <<: *ilp_nappi
+            primary: ILP 1 h
+            tap_action:
+              action: perform-action
+              perform_action: script.ilp_tehostus
+              data: { minuutit: 60 }
+              confirmation: { text: "Käynnistetäänkö ilmalämpöpumppu tunniksi?" }
+          - type: heading
+            heading: Sähkö
+            heading_style: subtitle
+            icon: mdi:flash
+          - <<: *kortti_sahko
+            tap_action: { action: none }
+          # Varttihinnat (sama kuin tabletin Koti-välilehdellä): väri = veroton myyntihinta
+          - type: custom:apexcharts-card
+            grid_options: { columns: full }
+            graph_span: 36h
+            span: { start: hour, offset: -6h }
+            now: { show: true, label: nyt, color: var(--primary-text-color) }
+            stacked: true
+            header: { show: false }
+            apex_config:
+              chart: { height: 190 }
+              legend: { show: false }
+              plotOptions: { bar: { columnWidth: "90%", borderRadius: 1 } }
+              dataLabels: { enabled: false }
+              grid: { strokeDashArray: 3 }
+              xaxis: { labels: { datetimeFormatter: { hour: "HH", day: "dd.MM." } } }
+              tooltip: { x: { format: "dd.MM. 'klo' HH.mm" }, shared: false, intersect: true }
+            yaxis:
+              - min: 0
+                decimals: 0
+                apex_config: { tickAmount: 4 }
+            # Pylvään korkeus = kokonaishinta, väri = veroton myyntihinta (pörssi + marginaali, alv 0):
+            # alle 0 c sininen, 0-10 c vihreä, 10-30 c keltainen, yli 30 c punainen.
+            # Neljä päällekkäistä sarjaa; kussakin vain oman värialueen vartit.
+            series:
+              - entity: sensor.tabletti_sahkon_hinnat
+                name: "Hinta (myynti alle 0 c)"
+                unit: " c/kWh"
+                type: column
+                color: "#378ADD"
+                float_precision: 1
+                data_generator: |
+                  const kuuluu = (m) => m < 0;
+                  const paikka = (alku, loppu, i) => {
+                    const h = Math.floor(i / 4), m = (i % 4) * 15;
+                    let t = alku + (h * 60 + m) * 60000;
+                    if (h >= 4) t += (loppu - alku) - 86400000;
+                    return t + 450000;
+                  };
+                  const a = entity.attributes;
+                  const kerroin = 1 + (+a.alv || 0) / 100, kiinteat = (+a.siirto || 0) + (+a.vero || 0);
+                  const out = [];
+                  const lisaa = (lista, alku, loppu) => {
+                    if (!alku || !loppu) return;
+                    (lista || []).forEach((v, i) => {
+                      if (v === null || v === undefined) return;
+                      const myynti = v / kerroin - kiinteat;
+                      out.push([paikka(+alku, +loppu, i), kuuluu(myynti) ? v : null]);
+                    });
+                  };
+                  lisaa(a.tanaan, a.tanaan_alku, a.huomenna_alku);
+                  lisaa(a.huomenna, a.huomenna_alku, a.ylihuomenna_alku);
+                  return out;
+              - entity: sensor.tabletti_sahkon_hinnat
+                name: "Hinta (myynti 0–10 c)"
+                unit: " c/kWh"
+                type: column
+                color: "#1D9E75"
+                float_precision: 1
+                data_generator: |
+                  const kuuluu = (m) => m >= 0 && m <= 10;
+                  const paikka = (alku, loppu, i) => {
+                    const h = Math.floor(i / 4), m = (i % 4) * 15;
+                    let t = alku + (h * 60 + m) * 60000;
+                    if (h >= 4) t += (loppu - alku) - 86400000;
+                    return t + 450000;
+                  };
+                  const a = entity.attributes;
+                  const kerroin = 1 + (+a.alv || 0) / 100, kiinteat = (+a.siirto || 0) + (+a.vero || 0);
+                  const out = [];
+                  const lisaa = (lista, alku, loppu) => {
+                    if (!alku || !loppu) return;
+                    (lista || []).forEach((v, i) => {
+                      if (v === null || v === undefined) return;
+                      const myynti = v / kerroin - kiinteat;
+                      out.push([paikka(+alku, +loppu, i), kuuluu(myynti) ? v : null]);
+                    });
+                  };
+                  lisaa(a.tanaan, a.tanaan_alku, a.huomenna_alku);
+                  lisaa(a.huomenna, a.huomenna_alku, a.ylihuomenna_alku);
+                  return out;
+              - entity: sensor.tabletti_sahkon_hinnat
+                name: "Hinta (myynti 10–30 c)"
+                unit: " c/kWh"
+                type: column
+                color: "#E8B931"
+                float_precision: 1
+                data_generator: |
+                  const kuuluu = (m) => m > 10 && m <= 30;
+                  const paikka = (alku, loppu, i) => {
+                    const h = Math.floor(i / 4), m = (i % 4) * 15;
+                    let t = alku + (h * 60 + m) * 60000;
+                    if (h >= 4) t += (loppu - alku) - 86400000;
+                    return t + 450000;
+                  };
+                  const a = entity.attributes;
+                  const kerroin = 1 + (+a.alv || 0) / 100, kiinteat = (+a.siirto || 0) + (+a.vero || 0);
+                  const out = [];
+                  const lisaa = (lista, alku, loppu) => {
+                    if (!alku || !loppu) return;
+                    (lista || []).forEach((v, i) => {
+                      if (v === null || v === undefined) return;
+                      const myynti = v / kerroin - kiinteat;
+                      out.push([paikka(+alku, +loppu, i), kuuluu(myynti) ? v : null]);
+                    });
+                  };
+                  lisaa(a.tanaan, a.tanaan_alku, a.huomenna_alku);
+                  lisaa(a.huomenna, a.huomenna_alku, a.ylihuomenna_alku);
+                  return out;
+              - entity: sensor.tabletti_sahkon_hinnat
+                name: "Hinta (myynti yli 30 c)"
+                unit: " c/kWh"
+                type: column
+                color: "#E24B4A"
+                float_precision: 1
+                data_generator: |
+                  const kuuluu = (m) => m > 30;
+                  const paikka = (alku, loppu, i) => {
+                    const h = Math.floor(i / 4), m = (i % 4) * 15;
+                    let t = alku + (h * 60 + m) * 60000;
+                    if (h >= 4) t += (loppu - alku) - 86400000;
+                    return t + 450000;
+                  };
+                  const a = entity.attributes;
+                  const kerroin = 1 + (+a.alv || 0) / 100, kiinteat = (+a.siirto || 0) + (+a.vero || 0);
+                  const out = [];
+                  const lisaa = (lista, alku, loppu) => {
+                    if (!alku || !loppu) return;
+                    (lista || []).forEach((v, i) => {
+                      if (v === null || v === undefined) return;
+                      const myynti = v / kerroin - kiinteat;
+                      out.push([paikka(+alku, +loppu, i), kuuluu(myynti) ? v : null]);
+                    });
+                  };
+                  lisaa(a.tanaan, a.tanaan_alku, a.huomenna_alku);
+                  lisaa(a.huomenna, a.huomenna_alku, a.ylihuomenna_alku);
+                  return out;
+
+  # =====================================================================
+  # TURVA: valvonta, ovet, jääkaappi, lomamoodi, laitteiden yhteys
+  # =====================================================================
+  - title: Turva
+    path: turva
+    icon: mdi:shield-home
+    type: sections
+    max_columns: 1
+    sections:
+      - type: grid
+        cards:
+          - <<: *kortti_ovet
+            tap_action: { action: none }
+          - type: custom:mushroom-template-card
+            primary: Kotitila
+            secondary: Valvonta pois
+            icon: mdi:shield-home-outline
+            icon_color: "{{ 'green' if is_state('select.reo_scene_mode', 'home') else 'grey' }}"
+            color: "{{ 'green' if is_state('select.reo_scene_mode', 'home') else 'grey' }}"
+            fill_container: true
+            grid_options: { columns: 6 }
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target: { entity_id: select.reo_scene_mode }
+              data: { option: home }
+              confirmation: { text: "Vaihdetaanko valvonta kotitilaan?" }
+          - type: custom:mushroom-template-card
+            primary: Valvonta päälle
+            secondary: Poissa kotoa
+            icon: mdi:shield-lock-outline
+            icon_color: "{{ 'red' if is_state('select.reo_scene_mode', 'away') else 'grey' }}"
+            color: "{{ 'red' if is_state('select.reo_scene_mode', 'away') else 'grey' }}"
+            fill_container: true
+            grid_options: { columns: 6 }
+            tap_action:
+              action: perform-action
+              perform_action: select.select_option
+              target: { entity_id: select.reo_scene_mode }
+              data: { option: away }
+              confirmation: { text: "Laitetaanko valvonta päälle?" }
+          - type: custom:mushroom-template-card
+            entity: sensor.ruuvitag_29ef_lampotila
+            primary: >
+              {% set l = states(entity) %}
+              Jääkaappi {{ (l | float | round(1) | string | replace('.', ',')) ~ ' °C' if l | is_number else '– anturi ei vastaa' }}
+            secondary: >
+              {% if is_state('input_boolean.jaakaappi_lampo_halytys', 'on') %}Liian lämmin – napauta kuitataksesi
+              {%- else %}Hälytys, jos yli {{ states('input_number.jaakaappi_lampo_raja') | float(8) | string | replace('.', ',') }} °C{% endif %}
+            icon: "{{ 'mdi:fridge-alert' if is_state('input_boolean.jaakaappi_lampo_halytys', 'on') else 'mdi:thermometer' }}"
+            icon_color: "{{ 'red' if is_state('input_boolean.jaakaappi_lampo_halytys', 'on') else 'blue' }}"
+            color: "{{ 'red' if is_state('input_boolean.jaakaappi_lampo_halytys', 'on') else 'blue' }}"
+            fill_container: true
+            grid_options: { columns: full }
+            tap_action:
+              action: perform-action
+              perform_action: script.jaakaappi_lampo_kuittaa
+          - type: custom:mushroom-template-card
+            entity: input_boolean.lomamoodi
+            primary: Lomamoodi
+            secondary: "{{ 'Päällä – valot ja TV vaihtelevat iltaisin' if is_state(entity, 'on') else 'Pois' }}"
+            icon: mdi:beach
+            icon_color: "{{ 'blue' if is_state(entity, 'on') else 'grey' }}"
+            color: "{{ 'blue' if is_state(entity, 'on') else 'grey' }}"
+            fill_container: true
+            grid_options: { columns: full }
+            tap_action:
+              action: toggle
+              confirmation: { text: "Vaihdetaanko lomamoodin tila?" }
+          # Laitteiden yhteys (packages/laitteiden_yhteys.yaml)
+          - type: markdown
+            grid_options: { columns: full }
+            content: |
+              {% set rivit = state_attr('sensor.laitteet_ilman_yhteytta', 'rivit') or [] %}
+              {% set t = state_attr('binary_sensor.tarkea_laite_ilman_yhteytta', 'laitteet') or [] %}
+              **Laitteiden yhteys:** {{ 'kaikki laitteet yhteydessä' if not rivit else (rivit | count ~ ' ilman yhteyttä') }}
+              {% for r in rivit %}
+              - {{ '**' ~ r ~ '** (tärkeä)' if r.split(': ', 1)[-1] in t else r }}
+              {% endfor %}

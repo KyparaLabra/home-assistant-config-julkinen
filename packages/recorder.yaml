@@ -1,0 +1,43 @@
+# HISTORIATIETOKANNAN RAJAUS (vähentää kirjoitusta muistikortille)
+# Tallenna: /config/packages/recorder.yaml
+#
+# Nämä kertymäanturit päivittyvät minuutin välein ja kantavat mukanaan pitkiä
+# listoja (kerrat, historia). Ne jätetään Home Assistantin historiatietokannasta pois:
+#   * Anturit toimivat silti normaalisti, ja niiden summat ja listat säilyvät
+#     uudelleenkäynnistyksen yli (Home Assistant palauttaa ne omasta tallennuksestaan).
+#   * Pitkän aikavälin historia tallentuu InfluxDB:hen (influxdb.yaml).
+#   * Tablettinäkymän taulukot ja kaaviot käyttävät antureiden omia listoja,
+#     joten ne eivät muutu.
+#
+# Lisäksi historiaa säilytetään 7 päivää (oletus 10), mikä pienentää tietokantaa.
+
+recorder:
+  purge_keep_days: 7
+  commit_interval: 30          # kirjoitus levylle kerran 30 s:ssa (oletus 5 s)
+  exclude:
+    entities:
+      - sensor.huoltokirja               # isot attribuutit (päiväkirja säilyy silti uudelleenkäynnistyksissä)
+      - sensor.nibe_jaksot               # jaksoloki attribuuteissa
+      - sensor.nibe_p1_naytteet          # 15 s näytteet (packages/nibe_seuranta.yaml), ei historiaan
+      - sensor.nibe_kayttovesilataus     # lataushistoria attribuutissa, päivittyy minuutin välein (nibe_diagnostiikka.yaml)
+      - sensor.nibe_paivahistoria        # 180 päivän historia attribuutissa
+      - sensor.ostos_valikoima           # tuotevalikoima attribuutissa (ostoslista.yaml)
+      - sensor.ostos_omat
+      - sensor.liputuspaiva              # kahden vuoden liputus- ja pyhäpäivät attribuutissa
+      - sensor.kalenteri_ruudukko        # kuukauden merkinnät attribuutissa
+      - sensor.ilp_seuranta              # ILP:n päiväkeräys ja historia attribuutissa, päivittyy minuutin välein
+      - sensor.sahko_hinta_nyt_tunnissa     # päivittyy noin 5 s välein (energia_kulutus.yaml)
+      - sensor.tesla_lataushistoria         # iso historia-attribuutti (yli 16 kt), säilyy restore-tilassa
+      - sensor.tesla_seisontakulutus        # päivähistoria-attribuutti (120 pv), säilyy restore-tilassa
+      - sensor.talon_kulutusprofiili     # 96 vartin profiili, päivittyy minuutin välein (tesla_latausoptimointi.yaml)
+      - sensor.varasto_lammitys_tanaan   # kWh/€-kertymä minuutin välein, säilyy restore-tilassa (varasto_lammitys.yaml)
+      - sensor.sahko_kausi_myynti
+      - sensor.sahko_kausi_siirto
+      - sensor.auto_lataus_kausi
+      - sensor.sauna_kulutus_kausi
+      - sensor.nibe_lisavastus_kausi
+      - sensor.astianpesukone_kausi
+      - sensor.pyykinpesukone_kausi
+      - sensor.kuivausrumpu_kausi
+      - sensor.sahko_keskihinta_tanaan
+      - sensor.tabletti_sahkon_hinnat

@@ -1,0 +1,264 @@
+# TALON HUOLTOKIRJA (tablettinäkymä -> Huolto)
+# Tallenna: /config/packages/huoltokirja.yaml
+# Tämä tiedosto on tehty ohjelmallisesti (tehtävälista yhdessä paikassa); muutokset Claudelle.
+# Pohjana Motivan Pientalon huoltokirja (2024), sovitettu tämän talon laitteisiin.
+#
+# Toiminta:
+#   * Jokaisella tehtävällä on huoltoväli (kk) ja suositeltu kuukausi. Seuraava ajankohta
+#     = viimeksi tehty + väli. Jos tehtävää ei ole koskaan kirjattu, ajankohta on sen
+#     suositeltu kuukausi (tai heti, jos kuukautta ei ole).
+#   * Kirjaus: valitse tehtävä, päivä, muistiinpano ja kustannus -> "Kirjaa".
+#     Kirjaus päivittää tehtävän ja lisää rivin huolto- ja korjauspäiväkirjaan.
+#     "Muu korjaus tai huomio" lisää vain päiväkirjarivin.
+#   * Ilmanvaihdon suodatin tulee NIBE-seurannasta (packages/nibe_seuranta.yaml):
+#     kirjaus huoltokirjassa merkitsee myös suodattimen vaihdetuksi.
+#   * Kuukauden 1. päivänä klo 18 puhelimeen lista myöhässä olevista ja kuukauden tehtävistä.
+#   * "Peru viimeisin kirjaus" poistaa päiväkirjan viimeisen rivin ja palauttaa tehtävän
+#     edellisen päivän.
+#
+#   sensor.huoltokirja   tila = myöhässä olevien tehtävien määrä
+#                        attribuutit: rivit (tehtävät ajankohdan mukaan), tehty (id -> pvm),
+#                                     loki (päiväkirja, 60 viimeisintä)
+
+input_select:
+  huoltokirja_tehtava:
+    name: Huoltotehtävä
+    icon: mdi:clipboard-check-outline
+    options:
+      - "Ilmanvaihdon suodatin (NIBE)"
+      - "Ilmanvaihdon venttiilien puhdistus"
+      - "Ilmanvaihdon kesä- ja talviasetukset"
+      - "NIBE: kondenssiveden poiston tarkastus"
+      - "NIBE: lämmitysjärjestelmän paine ja paisuntasäiliö"
+      - "NIBE: varoventtiilien koestus"
+      - "Lattialämmityksen termostaattien toiminta"
+      - "Ilmalämpöpumpun suodattimien puhdistus"
+      - "Ilmalämpöpumpun ulkoyksikkö (puhdistus, lumi ja jää)"
+      - "Vesilukkojen ja lattiakaivojen puhdistus"
+      - "Vesihanojen ja WC-istuinten vuotojen tarkastus"
+      - "Pesukoneiden ja astianpesukoneen letkut"
+      - "Vesivuotoanturien testaus"
+      - "Vikavirtasuojien testaus"
+      - "Palovaroittimien toimintakoe"
+      - "Palovaroittimien paristot"
+      - "Alkusammuttimet ja sammutuspeite"
+      - "Katon ja läpivientien tarkastus"
+      - "Kattoturvatuotteiden tarkastus (tikkaat, lumiesteet)"
+      - "Rännien ja syöksytorvien puhdistus"
+      - "Salaojien ja sadevesikaivojen tarkastus"
+      - "Julkisivun, ikkunoiden ja ovien tarkastus"
+      - "Ulkovalaistuksen tarkastus"
+      - "Liesituulettimen rasvasuodatin"
+      - "Astianpesukoneen suodattimen puhdistus"
+      - "Jääkaapin ja pakastimen taustan imurointi"
+      - "Kiukaan kivien latominen"
+      - "Lauteiden ja saunan pintojen käsittely"
+      - "Muu korjaus tai huomio"
+
+input_datetime:
+  huoltokirja_pvm:
+    name: Huollon päivä
+    has_date: true
+    has_time: false
+
+input_text:
+  huoltokirja_huom:
+    name: Muistiinpano
+    max: 200
+    icon: mdi:note-text-outline
+
+input_number:
+  huoltokirja_eur:
+    name: Kustannus
+    min: 0
+    max: 20000
+    step: 1
+    mode: box
+    unit_of_measurement: €
+    icon: mdi:cash
+
+script:
+  huoltokirja_kirjaa:
+    alias: Kirjaa huolto
+    icon: mdi:clipboard-check
+    mode: queued
+    sequence:
+      - variables:
+          nimi: "{{ states('input_select.huoltokirja_tehtava') }}"
+          id: "{{ {'Ilmanvaihdon suodatin (NIBE)': 'nibe_suodatin', 'Ilmanvaihdon venttiilien puhdistus': 'iv_venttiilit', 'Ilmanvaihdon kesä- ja talviasetukset': 'iv_kausi', 'NIBE: kondenssiveden poiston tarkastus': 'nibe_lauhde', 'NIBE: lämmitysjärjestelmän paine ja paisuntasäiliö': 'nibe_paine', 'NIBE: varoventtiilien koestus': 'nibe_varoventtiili', 'Lattialämmityksen termostaattien toiminta': 'lattialammitys', 'Ilmalämpöpumpun suodattimien puhdistus': 'ilp_suodattimet', 'Ilmalämpöpumpun ulkoyksikkö (puhdistus, lumi ja jää)': 'ilp_ulkoyksikko', 'Vesilukkojen ja lattiakaivojen puhdistus': 'vesilukot', 'Vesihanojen ja WC-istuinten vuotojen tarkastus': 'hanat_wc', 'Pesukoneiden ja astianpesukoneen letkut': 'pesukoneletkut', 'Vesivuotoanturien testaus': 'vuotoanturit', 'Vikavirtasuojien testaus': 'vikavirtasuojat', 'Palovaroittimien toimintakoe': 'palovaroitin_testi', 'Palovaroittimien paristot': 'palovaroitin_paristot', 'Alkusammuttimet ja sammutuspeite': 'sammuttimet', 'Katon ja läpivientien tarkastus': 'katto', 'Kattoturvatuotteiden tarkastus (tikkaat, lumiesteet)': 'katto_turva', 'Rännien ja syöksytorvien puhdistus': 'rannit', 'Salaojien ja sadevesikaivojen tarkastus': 'salaojat', 'Julkisivun, ikkunoiden ja ovien tarkastus': 'julkisivu', 'Ulkovalaistuksen tarkastus': 'ulkovalot', 'Liesituulettimen rasvasuodatin': 'liesituuletin', 'Astianpesukoneen suodattimen puhdistus': 'astianpesukone', 'Jääkaapin ja pakastimen taustan imurointi': 'kylmalaitteet', 'Kiukaan kivien latominen': 'kiuas', 'Lauteiden ja saunan pintojen käsittely': 'lauteet'}.get(nimi, 'muu') }}"
+          pvm: >
+            {% set p = states('input_datetime.huoltokirja_pvm') %}
+            {{ p if p not in ['unknown', 'unavailable', ''] else now().date() | string }}
+      - event: huoltokirja_tehty
+        event_data:
+          id: "{{ id }}"
+          nimi: "{{ nimi }}"
+          pvm: "{{ pvm }}"
+          huom: "{{ states('input_text.huoltokirja_huom') }}"
+          eur: "{{ states('input_number.huoltokirja_eur') | float(0) | round(0) | int }}"
+      - if:
+          - condition: template
+            value_template: "{{ id == 'nibe_suodatin' }}"
+        then:
+          - action: input_datetime.set_datetime
+            target: { entity_id: input_datetime.nibe_suodatin_vaihdettu }
+            data: { date: "{{ pvm }}" }
+      - action: input_text.set_value
+        target: { entity_id: input_text.huoltokirja_huom }
+        data: { value: "" }
+      - action: input_number.set_value
+        target: { entity_id: input_number.huoltokirja_eur }
+        data: { value: 0 }
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.huoltokirja_pvm }
+        data: { date: "{{ now().date() | string }}" }
+
+  huoltokirja_peru:
+    alias: Peru viimeisin huoltokirjaus
+    icon: mdi:undo
+    sequence:
+      - event: huoltokirja_peru
+
+template:
+  - triggers:
+      - trigger: event
+        event_type: huoltokirja_tehty
+      - trigger: event
+        event_type: huoltokirja_peru
+      - trigger: time
+        at: "00:01:00"
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: sensor.nibe_suodatin
+    sensor:
+      - name: Huoltokirja
+        unique_id: huoltokirja
+        icon: mdi:clipboard-text-clock-outline
+        unit_of_measurement: myöhässä
+        state: >
+          {% set tehtavat = [{'id': 'nibe_suodatin', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Ilmanvaihdon suodatin (NIBE)', 'vali': 0, 'kk': 0}, {'id': 'iv_venttiilit', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Ilmanvaihdon venttiilien puhdistus', 'vali': 12, 'kk': 4}, {'id': 'iv_kausi', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Ilmanvaihdon kesä- ja talviasetukset', 'vali': 6, 'kk': 4}, {'id': 'nibe_lauhde', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'NIBE: kondenssiveden poiston tarkastus', 'vali': 12, 'kk': 4}, {'id': 'nibe_paine', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'NIBE: lämmitysjärjestelmän paine ja paisuntasäiliö', 'vali': 12, 'kk': 9}, {'id': 'nibe_varoventtiili', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'NIBE: varoventtiilien koestus', 'vali': 6, 'kk': 3}, {'id': 'lattialammitys', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Lattialämmityksen termostaattien toiminta', 'vali': 12, 'kk': 9}, {'id': 'ilp_suodattimet', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Ilmalämpöpumpun suodattimien puhdistus', 'vali': 3, 'kk': 0}, {'id': 'ilp_ulkoyksikko', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Ilmalämpöpumpun ulkoyksikkö (puhdistus, lumi ja jää)', 'vali': 12, 'kk': 11}, {'id': 'vesilukot', 'ryhma': 'Vesi ja viemärit', 'nimi': 'Vesilukkojen ja lattiakaivojen puhdistus', 'vali': 12, 'kk': 1}, {'id': 'hanat_wc', 'ryhma': 'Vesi ja viemärit', 'nimi': 'Vesihanojen ja WC-istuinten vuotojen tarkastus', 'vali': 12, 'kk': 1}, {'id': 'pesukoneletkut', 'ryhma': 'Vesi ja viemärit', 'nimi': 'Pesukoneiden ja astianpesukoneen letkut', 'vali': 12, 'kk': 1}, {'id': 'vuotoanturit', 'ryhma': 'Vesi ja viemärit', 'nimi': 'Vesivuotoanturien testaus', 'vali': 12, 'kk': 1}, {'id': 'vikavirtasuojat', 'ryhma': 'Sähkö ja turvallisuus', 'nimi': 'Vikavirtasuojien testaus', 'vali': 6, 'kk': 6}, {'id': 'palovaroitin_testi', 'ryhma': 'Sähkö ja turvallisuus', 'nimi': 'Palovaroittimien toimintakoe', 'vali': 1, 'kk': 0}, {'id': 'palovaroitin_paristot', 'ryhma': 'Sähkö ja turvallisuus', 'nimi': 'Palovaroittimien paristot', 'vali': 12, 'kk': 12}, {'id': 'sammuttimet', 'ryhma': 'Sähkö ja turvallisuus', 'nimi': 'Alkusammuttimet ja sammutuspeite', 'vali': 12, 'kk': 12}, {'id': 'katto', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Katon ja läpivientien tarkastus', 'vali': 12, 'kk': 5}, {'id': 'katto_turva', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Kattoturvatuotteiden tarkastus (tikkaat, lumiesteet)', 'vali': 12, 'kk': 5}, {'id': 'rannit', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Rännien ja syöksytorvien puhdistus', 'vali': 12, 'kk': 10}, {'id': 'salaojat', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Salaojien ja sadevesikaivojen tarkastus', 'vali': 24, 'kk': 5}, {'id': 'julkisivu', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Julkisivun, ikkunoiden ja ovien tarkastus', 'vali': 24, 'kk': 6}, {'id': 'ulkovalot', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Ulkovalaistuksen tarkastus', 'vali': 12, 'kk': 9}, {'id': 'liesituuletin', 'ryhma': 'Keittiö ja kodinkoneet', 'nimi': 'Liesituulettimen rasvasuodatin', 'vali': 3, 'kk': 0}, {'id': 'astianpesukone', 'ryhma': 'Keittiö ja kodinkoneet', 'nimi': 'Astianpesukoneen suodattimen puhdistus', 'vali': 1, 'kk': 0}, {'id': 'kylmalaitteet', 'ryhma': 'Keittiö ja kodinkoneet', 'nimi': 'Jääkaapin ja pakastimen taustan imurointi', 'vali': 12, 'kk': 7}, {'id': 'kiuas', 'ryhma': 'Sauna', 'nimi': 'Kiukaan kivien latominen', 'vali': 12, 'kk': 8}, {'id': 'lauteet', 'ryhma': 'Sauna', 'nimi': 'Lauteiden ja saunan pintojen käsittely', 'vali': 24, 'kk': 6}] %}
+          {% set t = dict(this.attributes.get('tehty') or {}) %}
+          {% set loki = this.attributes.get('loki') or [] %}
+          {% if trigger.platform == 'event' and trigger.event.event_type == 'huoltokirja_tehty' and trigger.event.data.id != 'muu' %}
+            {% set t = dict(t, **{trigger.event.data.id: trigger.event.data.pvm}) %}
+          {% elif trigger.platform == 'event' and trigger.event.event_type == 'huoltokirja_peru' and loki | count > 0 and loki[-1].id != 'muu' %}
+            {% set t = dict(t, **{loki[-1].id: loki[-1].edellinen}) %}
+          {% endif %}
+          {% set nyt = now().date() %}
+          {% set ns = namespace(n=0) %}
+          {% for x in tehtavat %}
+            {% if x.id == 'nibe_suodatin' %}
+              {% set p = states('sensor.nibe_suodatin') | int(1) %}
+            {% else %}
+              {% set v = t.get(x.id) %}
+              {% if v %}
+                {% set d = strptime(v, '%Y-%m-%d').date() %}
+                {% set mm = d.month - 1 + x.vali %}
+                {% set due = d.replace(year=d.year + mm // 12, month=mm % 12 + 1, day=[d.day, 28] | min) %}
+              {% elif x.kk > 0 %}
+                {% set due = nyt.replace(day=1, month=x.kk) %}
+                {% if due < nyt.replace(day=1) %}{% set due = due.replace(year=due.year + 1) %}{% endif %}
+              {% else %}{% set due = nyt %}{% endif %}
+              {% set p = (due - nyt).days %}
+            {% endif %}
+            {% if p < 0 %}{% set ns.n = ns.n + 1 %}{% endif %}
+          {% endfor %}
+          {{ ns.n }}
+        attributes:
+          tehty: >
+            {% set t = dict(this.attributes.get('tehty') or {}) %}
+            {% set loki = this.attributes.get('loki') or [] %}
+            {% if trigger.platform == 'event' and trigger.event.event_type == 'huoltokirja_tehty' and trigger.event.data.id != 'muu' %}
+              {% set t = dict(t, **{trigger.event.data.id: trigger.event.data.pvm}) %}
+            {% elif trigger.platform == 'event' and trigger.event.event_type == 'huoltokirja_peru' and loki | count > 0 and loki[-1].id != 'muu' %}
+              {% set t = dict(t, **{loki[-1].id: loki[-1].edellinen}) %}
+            {% endif %}
+            {{ t }}
+          loki: >
+            {% set t = this.attributes.get('tehty') or {} %}
+            {% set loki = this.attributes.get('loki') or [] %}
+            {% if trigger.platform == 'event' and trigger.event.event_type == 'huoltokirja_tehty' %}
+              {% set e = trigger.event.data %}
+              {{ (loki + [{'pvm': e.pvm, 'id': e.id, 'nimi': e.nimi, 'huom': e.huom, 'eur': e.eur | int(0),
+                           'edellinen': t.get(e.id)}])[-60:] }}
+            {% elif trigger.platform == 'event' and trigger.event.event_type == 'huoltokirja_peru' %}
+              {{ loki[:-1] }}
+            {% else %}{{ loki }}{% endif %}
+          rivit: >
+            {% set tehtavat = [{'id': 'nibe_suodatin', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Ilmanvaihdon suodatin (NIBE)', 'vali': 0, 'kk': 0}, {'id': 'iv_venttiilit', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Ilmanvaihdon venttiilien puhdistus', 'vali': 12, 'kk': 4}, {'id': 'iv_kausi', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Ilmanvaihdon kesä- ja talviasetukset', 'vali': 6, 'kk': 4}, {'id': 'nibe_lauhde', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'NIBE: kondenssiveden poiston tarkastus', 'vali': 12, 'kk': 4}, {'id': 'nibe_paine', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'NIBE: lämmitysjärjestelmän paine ja paisuntasäiliö', 'vali': 12, 'kk': 9}, {'id': 'nibe_varoventtiili', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'NIBE: varoventtiilien koestus', 'vali': 6, 'kk': 3}, {'id': 'lattialammitys', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Lattialämmityksen termostaattien toiminta', 'vali': 12, 'kk': 9}, {'id': 'ilp_suodattimet', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Ilmalämpöpumpun suodattimien puhdistus', 'vali': 3, 'kk': 0}, {'id': 'ilp_ulkoyksikko', 'ryhma': 'Lämmitys ja ilmanvaihto', 'nimi': 'Ilmalämpöpumpun ulkoyksikkö (puhdistus, lumi ja jää)', 'vali': 12, 'kk': 11}, {'id': 'vesilukot', 'ryhma': 'Vesi ja viemärit', 'nimi': 'Vesilukkojen ja lattiakaivojen puhdistus', 'vali': 12, 'kk': 1}, {'id': 'hanat_wc', 'ryhma': 'Vesi ja viemärit', 'nimi': 'Vesihanojen ja WC-istuinten vuotojen tarkastus', 'vali': 12, 'kk': 1}, {'id': 'pesukoneletkut', 'ryhma': 'Vesi ja viemärit', 'nimi': 'Pesukoneiden ja astianpesukoneen letkut', 'vali': 12, 'kk': 1}, {'id': 'vuotoanturit', 'ryhma': 'Vesi ja viemärit', 'nimi': 'Vesivuotoanturien testaus', 'vali': 12, 'kk': 1}, {'id': 'vikavirtasuojat', 'ryhma': 'Sähkö ja turvallisuus', 'nimi': 'Vikavirtasuojien testaus', 'vali': 6, 'kk': 6}, {'id': 'palovaroitin_testi', 'ryhma': 'Sähkö ja turvallisuus', 'nimi': 'Palovaroittimien toimintakoe', 'vali': 1, 'kk': 0}, {'id': 'palovaroitin_paristot', 'ryhma': 'Sähkö ja turvallisuus', 'nimi': 'Palovaroittimien paristot', 'vali': 12, 'kk': 12}, {'id': 'sammuttimet', 'ryhma': 'Sähkö ja turvallisuus', 'nimi': 'Alkusammuttimet ja sammutuspeite', 'vali': 12, 'kk': 12}, {'id': 'katto', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Katon ja läpivientien tarkastus', 'vali': 12, 'kk': 5}, {'id': 'katto_turva', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Kattoturvatuotteiden tarkastus (tikkaat, lumiesteet)', 'vali': 12, 'kk': 5}, {'id': 'rannit', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Rännien ja syöksytorvien puhdistus', 'vali': 12, 'kk': 10}, {'id': 'salaojat', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Salaojien ja sadevesikaivojen tarkastus', 'vali': 24, 'kk': 5}, {'id': 'julkisivu', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Julkisivun, ikkunoiden ja ovien tarkastus', 'vali': 24, 'kk': 6}, {'id': 'ulkovalot', 'ryhma': 'Katto ja ulkopuoli', 'nimi': 'Ulkovalaistuksen tarkastus', 'vali': 12, 'kk': 9}, {'id': 'liesituuletin', 'ryhma': 'Keittiö ja kodinkoneet', 'nimi': 'Liesituulettimen rasvasuodatin', 'vali': 3, 'kk': 0}, {'id': 'astianpesukone', 'ryhma': 'Keittiö ja kodinkoneet', 'nimi': 'Astianpesukoneen suodattimen puhdistus', 'vali': 1, 'kk': 0}, {'id': 'kylmalaitteet', 'ryhma': 'Keittiö ja kodinkoneet', 'nimi': 'Jääkaapin ja pakastimen taustan imurointi', 'vali': 12, 'kk': 7}, {'id': 'kiuas', 'ryhma': 'Sauna', 'nimi': 'Kiukaan kivien latominen', 'vali': 12, 'kk': 8}, {'id': 'lauteet', 'ryhma': 'Sauna', 'nimi': 'Lauteiden ja saunan pintojen käsittely', 'vali': 24, 'kk': 6}] %}
+            {% set t = dict(this.attributes.get('tehty') or {}) %}
+            {% set loki = this.attributes.get('loki') or [] %}
+            {% if trigger.platform == 'event' and trigger.event.event_type == 'huoltokirja_tehty' and trigger.event.data.id != 'muu' %}
+              {% set t = dict(t, **{trigger.event.data.id: trigger.event.data.pvm}) %}
+            {% elif trigger.platform == 'event' and trigger.event.event_type == 'huoltokirja_peru' and loki | count > 0 and loki[-1].id != 'muu' %}
+              {% set t = dict(t, **{loki[-1].id: loki[-1].edellinen}) %}
+            {% endif %}
+            {% set nyt = now().date() %}
+            {% set ns = namespace(r=[]) %}
+            {% for x in tehtavat %}
+              {% if x.id == 'nibe_suodatin' %}
+                {% set p = states('sensor.nibe_suodatin') | int(1) %}
+                {% set due_s = state_attr('sensor.nibe_suodatin', 'erapaiva') or '–' %}
+                {% set v = states('input_datetime.nibe_suodatin_vaihdettu') %}
+                {% set viim = strptime(v, '%Y-%m-%d').strftime('%-d.%-m.%Y') if v not in ['unknown', 'unavailable', ''] else '–' %}
+                {% set vali = 'talvi 3 kk, kesä 2 kk' %}
+              {% else %}
+                {% set v = t.get(x.id) %}
+                {% if v %}
+                  {% set d = strptime(v, '%Y-%m-%d').date() %}
+                  {% set mm = d.month - 1 + x.vali %}
+                  {% set due = d.replace(year=d.year + mm // 12, month=mm % 12 + 1, day=[d.day, 28] | min) %}
+                  {% set viim = d.strftime('%-d.%-m.%Y') %}
+                {% else %}
+                  {% if x.kk > 0 %}
+                    {% set due = nyt.replace(day=1, month=x.kk) %}
+                    {% if due < nyt.replace(day=1) %}{% set due = due.replace(year=due.year + 1) %}{% endif %}
+                  {% else %}{% set due = nyt %}{% endif %}
+                  {% set viim = 'ei kirjattu' %}
+                {% endif %}
+                {% set p = (due - nyt).days %}
+                {% set due_s = due.strftime('%-d.%-m.%Y') %}
+                {% set vali = (x.vali ~ ' kk') if x.vali < 12 else ((x.vali // 12) ~ ' v') %}
+              {% endif %}
+              {% set ns.r = ns.r + [{'id': x.id, 'ryhma': x.ryhma, 'nimi': x.nimi, 'vali': vali,
+                                     'viimeksi': viim, 'seuraava': due_s, 'paivia': p}] %}
+            {% endfor %}
+            {{ ns.r | sort(attribute='paivia') | list }}
+
+automation:
+  - alias: Huoltokirja - kuukauden muistutus
+    mode: single
+    trigger:
+      - platform: time
+        at: "18:05:00"
+    condition:
+      - condition: template
+        value_template: "{{ now().day == 1 }}"
+    action:
+      - variables:
+          rivit: "{{ (state_attr('sensor.huoltokirja', 'rivit') or []) | selectattr('paivia', '<=', 31) | list }}"
+      - condition: template
+        value_template: "{{ rivit | count > 0 }}"
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: "Talon huoltokirja: {{ rivit | count }} tehtävää"
+          message: >
+            {% for r in rivit[:8] %}{{ r.nimi }} ({{ 'myöhässä' if r.paivia < 0 else r.seuraava }}){{ '\n' if not loop.last }}{% endfor %}
+          data:
+            tag: huoltokirja
+            url: "/dashboard-tabletti/huolto"
+
+  # Huollon päivä oletuksena tänään
+  - alias: Huoltokirja - päivä tänään
+    mode: single
+    trigger:
+      - platform: time
+        at: "00:02:00"
+      - platform: homeassistant
+        event: start
+    action:
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.huoltokirja_pvm }
+        data: { date: "{{ now().date() | string }}" }

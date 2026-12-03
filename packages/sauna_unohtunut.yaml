@@ -1,0 +1,170 @@
+# KIUAS UNOHTUI PÄÄLLE -MUISTUTUS
+# Tallenna: /config/packages/sauna_unohtunut.yaml
+#
+# Saunassa ei ole ovianturia (Harvian ovitieto on aina "tuntematon"), joten saunojat
+# päätellään lämpötilasta (MUUTETTU 2026-11-19, ennen ovesta):
+#   * Saunassa käynti: lämpö putoaa vähintään 1,5 °C minuutissa (ovi avataan tai heitetään
+#     löylyä). Esim. 18.11. klo 19.57 lämpö putosi 67,7 -> 64,5 °C yhdessä minuutissa.
+#   * Kiuas päällä: Harvian lämpöanturi päivittyy noin minuutin välein vain kiukaan ollessa
+#     päällä, ja lämpö pysyy lähellä lämmityskerran huippua. Kun kiuas sammuu, lämpö laskee
+#     tasaisesti noin 0,25 °C/min, ja anturi lakkaa pian päivittymästä.
+#   * Muistutus: sauna kuuma vähintään 30 min, lämpö enintään 2,5 °C alle huipun (kiuas
+#     pitää lämpöä yllä) ja saunassa ei ole käyty valittuun aikaan (oletus 30 min). Tabletti
+#     sanoo "Kiuas on vielä päällä". Lisäksi muistutus aina, kun sauna on ollut kuuma 3 h.
+#
+#   * Muistutus toistuu 15 minuutin välein, enintään 3 kertaa saman lämmityksen aikana.
+#   * Toisesta muistutuksesta alkaen myös Tomin puhelimeen tulee ilmoitus. (Kiuasta ei voi
+#     sammuttaa etänä: Harvian etähallinta ei ole käytössä, anturi vain mittaa.)
+#   * Laskuri nollautuu, kun saunassa käydään tai lämpö laskee (kiuas sammui).
+#   * Asetukset: tablettinäkymä -> Sauna -> kiukaan muistutus (päälle/pois, minuutit).
+#
+#   sensor.sauna_aktiivisuus   tila = viimeisin saunassa käynti (aikaleima)
+#                              attribuutit: edellinen (°C), huippu (lämmityskerran huippu °C)
+
+input_boolean:
+  sauna_muistutus:
+    name: Muistuta, jos kiuas unohtuu päälle
+    icon: mdi:radiator-off
+  sauna_muistutus_alustettu:
+    name: Kiuasmuistutuksen oletukset asetettu
+
+input_number:
+  sauna_muistutus_min:
+    name: Muistutus, kun saunassa ei ole käyty
+    min: 10
+    max: 90
+    step: 5
+    unit_of_measurement: min
+    icon: mdi:account-clock
+
+counter:
+  sauna_muistutukset:
+    name: Kiuasmuistutuksia tällä lämmityksellä
+    initial: 0
+    step: 1
+
+template:
+  - binary_sensor:
+      # Kiuas päällä ja sauna kuuma: lämpö päivittyy (< 10 min vanha), vähintään tavoite - 10 °C
+      # ja enintään 2,5 °C alle lämmityskerran huipun (kiuas pitää lämpöä yllä)
+      - name: Sauna kuuma ja kiuas päällä
+        unique_id: sauna_kuuma_kiuas_paalla
+        icon: mdi:fire-alert
+        state: >
+          {% set s = states.sensor.harvia_sauna_lampotila %}
+          {% set t = s.state | float(none) if s else none %}
+          {% set huippu = state_attr('sensor.sauna_aktiivisuus', 'huippu') | float(0) %}
+          {{ t is not none and (now() - s.last_changed).total_seconds() < 600
+             and t >= states('input_number.sauna_tavoite') | float(78) - 10
+             and t >= huippu - 2.5 }}
+
+  # Saunassa käynti päätellään lämmön äkillisestä pudotuksesta (ovi auki tai löyly)
+  - triggers:
+      - trigger: state
+        entity_id: sensor.harvia_sauna_lampotila
+    sensor:
+      - name: Sauna aktiivisuus
+        unique_id: sauna_aktiivisuus
+        icon: mdi:account-group
+        device_class: timestamp
+        state: >
+          {% set ed = this.attributes.get('edellinen') %}
+          {% set t = trigger.to_state.state | float(none) %}
+          {% set dt = (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() if trigger.from_state else 9999 %}
+          {% if t is not none and ed is number and dt < 180 and ed - t >= 1.5 %}{{ now().isoformat() }}
+          {% else %}{{ this.state if this.state not in ['unknown', 'unavailable', none] else none }}{% endif %}
+        attributes:
+          edellinen: "{{ trigger.to_state.state | float(none) }}"
+          # huippu nollautuu, kun sauna on jäähtynyt alle 40 °C tai lämpö on ollut päivittämättä yli 2 h
+          huippu: >
+            {% set t = trigger.to_state.state | float(0) %}
+            {% set h = this.attributes.get('huippu') | float(0) %}
+            {% set vanha = trigger.from_state is none or (trigger.to_state.last_changed - trigger.from_state.last_changed).total_seconds() > 7200 %}
+            {{ t if (t < 40 or vanha) else [h, t] | max }}
+
+automation:
+  - alias: Sauna - kiuasmuistutuksen oletukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.sauna_muistutus_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.sauna_muistutus_min }
+        data: { value: 30 }
+      - action: input_boolean.turn_on
+        target: { entity_id: [input_boolean.sauna_muistutus, input_boolean.sauna_muistutus_alustettu] }
+
+  - alias: Sauna - kiuas vielä päällä -muistutus
+    mode: single
+    trigger:
+      - platform: time_pattern
+        minutes: "/5"
+    condition:
+      - condition: state
+        entity_id: input_boolean.sauna_muistutus
+        state: "on"
+      # sauna ollut kuuma vähintään 30 min (ei muistuteta lämpenemisen aikana)
+      - condition: state
+        entity_id: binary_sensor.sauna_kuuma_ja_kiuas_paalla
+        state: "on"
+        for: "00:30:00"
+      # saunassa ei ole käyty valittuun aikaan, tai sauna on ollut kuuma jo 3 h
+      - condition: template
+        value_template: >
+          {% set k = states('sensor.sauna_aktiivisuus') | as_datetime %}
+          {% set raja = states('input_number.sauna_muistutus_min') | float(30) * 60 %}
+          {% set kuuma = states.binary_sensor.sauna_kuuma_ja_kiuas_paalla %}
+          {{ k is none or (now() - k).total_seconds() >= raja
+             or (kuuma is not none and (now() - kuuma.last_changed).total_seconds() >= 3 * 3600) }}
+      # enintään 3 muistutusta, 15 min välein
+      - condition: numeric_state
+        entity_id: counter.sauna_muistutukset
+        below: 3
+      - condition: template
+        value_template: >
+          {% set c = states.counter.sauna_muistutukset %}
+          {{ c.state | int(0) == 0 or (now() - c.last_changed).total_seconds() >= 15 * 60 }}
+    action:
+      - action: counter.increment
+        target: { entity_id: counter.sauna_muistutukset }
+      - action: script.tabletti_puhu
+        continue_on_error: true
+        data:
+          viesti: "Huomio. Kiuas on vielä päällä."
+      - if:
+          - condition: numeric_state
+            entity_id: counter.sauna_muistutukset
+            above: 1
+        then:
+          - action: notify.tomi
+            continue_on_error: true
+            data:
+              title: "Kiuas on vielä päällä"
+              message: >
+                Sauna on {{ states('sensor.harvia_sauna_lampotila') | float(0) | round(0) | int }} °C ja kiuas näyttää
+                olevan päällä, mutta saunassa ei ole käyty {{ states('input_number.sauna_muistutus_min') | int(30) }} minuuttiin.
+              data:
+                tag: kiuas_paalla
+                priority: high
+
+  # Nollaus: saunassa käytiin tai kiuas sammui (lämpö laskee / anturi ei päivity)
+  - alias: Sauna - kiuasmuistutuksen nollaus
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: sensor.sauna_aktiivisuus
+      - platform: state
+        entity_id: binary_sensor.sauna_kuuma_ja_kiuas_paalla
+        to: "off"
+        for: "00:10:00"
+    action:
+      - action: counter.reset
+        target: { entity_id: counter.sauna_muistutukset }
+      - action: notify.tomi
+        continue_on_error: true
+        data: { message: clear_notification, data: { tag: kiuas_paalla } }

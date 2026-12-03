@@ -1,0 +1,174 @@
+# JÄÄKAAPIN LÄMPÖTILAHÄLYTYS (RuuviTag jääkaapissa)
+# Tallenna: /config/packages/jaakaappi_lampo.yaml
+#
+# Toiminta:
+#   * Jos jääkaapin lämpötila on yli rajan (oletus 8 °C) yhtäjaksoisesti vähintään
+#     valitun ajan (oletus 30 min), hälytetään:
+#       - molempiin puhelimiin ilmoitus Kuittaa-napilla
+#       - tabletti sanoo asian ääneen, enintään 3 kertaa 15 min välein kunnes kuitataan
+#       - Koti-välilehden huomioihin "Jääkaappi lämmin (x °C)"
+#   * Odotusaika estää turhat hälytykset, kun ovea availlaan tai jääkaappi sulattaa.
+#   * Kun lämpötila on palannut 1 °C rajan alle 10 minuutiksi, hälytys poistuu
+#     itsestään ja puhelimiin tulee tieto "lämpötila palautunut".
+#   * Jos anturi ei ole lähettänyt tietoa 2 tuntiin (paristo, kantama), puhelimeen
+#     tulee yksi ilmoitus.
+#   * Raja ja odotusaika: tablettinäkymä -> Turva -> Jääkaapin lämpötila, tai
+#     Asetukset -> Apuvälineet, haku "jääkaappi".
+
+input_number:
+  jaakaappi_lampo_raja:
+    name: Jääkaapin lämpötilahälytyksen raja
+    min: 4
+    max: 15
+    step: 0.5
+    mode: box
+    unit_of_measurement: °C
+    icon: mdi:thermometer-alert
+  jaakaappi_lampo_aika:
+    name: Jääkaappi lämmin, hälytys kun kulunut
+    min: 5
+    max: 180
+    step: 5
+    mode: box
+    unit_of_measurement: min
+    icon: mdi:timer-sand
+
+input_boolean:
+  jaakaappi_lampo_halytys:
+    name: Jääkaapin lämpötilahälytys päällä
+    icon: mdi:fridge-alert
+  jaakaappi_lampo_alustettu:
+    name: Jääkaapin lämpötilahälytyksen oletukset asetettu
+
+script:
+  jaakaappi_lampo_kuittaa:
+    alias: Jääkaapin lämpötilahälytys kuittaa
+    icon: mdi:check
+    sequence:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.jaakaappi_lampo_halytys }
+
+automation:
+  # Oletusarvot vain kerran (ei "initial", jotta omat muutokset säilyvät)
+  - alias: Jääkaapin lämpötila - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.jaakaappi_lampo_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.jaakaappi_lampo_raja }
+        data: { value: 8 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.jaakaappi_lampo_aika }
+        data: { value: 30 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.jaakaappi_lampo_alustettu }
+
+  - alias: Jääkaappi liian lämmin
+    mode: single
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.ruuvitag_29ef_lampotila
+        above: input_number.jaakaappi_lampo_raja
+        for:
+          minutes: "{{ states('input_number.jaakaappi_lampo_aika') | int(30) }}"
+    condition:
+      - condition: state
+        entity_id: input_boolean.jaakaappi_lampo_halytys
+        state: "off"
+    action:
+      - variables:
+          lampo: "{{ states('sensor.ruuvitag_29ef_lampotila') | float(0) | round(1) }}"
+          aika: "{{ states('input_number.jaakaappi_lampo_aika') | int(30) }}"
+          viesti: "Jääkaapin lämpötila on ollut yli {{ states('input_number.jaakaappi_lampo_raja') | float(8) }} °C yli {{ aika }} minuuttia (nyt {{ lampo }} °C). Tarkista, onko ovi raollaan."
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.jaakaappi_lampo_halytys }
+      - action: notify.tomi
+        continue_on_error: true
+        data: &jaakaappi_ilmoitus
+          title: "Jääkaappi on lämmin"
+          message: "{{ viesti }}"
+          data:
+            ttl: 0
+            priority: high
+            tag: jaakaappi_lampo
+            url: "/dashboard-tabletti/koti"
+            actions:
+              - action: JAAKAAPPI_KUITTAA
+                title: Kuittaa
+      - action: notify.puoliso
+        continue_on_error: true
+        data: *jaakaappi_ilmoitus
+      # Puhe tabletilta enintään 3 kertaa 15 min välein, kunnes kuitataan
+      - repeat:
+          count: 3
+          sequence:
+            - condition: state
+              entity_id: input_boolean.jaakaappi_lampo_halytys
+              state: "on"
+            - delay: "00:00:05"      # näyttö ehtii herätä
+            - action: script.tabletti_puhu
+              continue_on_error: true
+              data:
+                viesti: "Huomio. Jääkaapin lämpötila on noussut {{ lampo | string | replace('.', ',') }} asteeseen. Tarkista jääkaapin ovi."
+            - wait_template: "{{ is_state('input_boolean.jaakaappi_lampo_halytys', 'off') }}"
+              timeout: "00:15:00"
+              continue_on_timeout: true
+
+  # Lämpötila palautui: hälytys pois itsestään
+  - alias: Jääkaapin lämpötila palautunut
+    mode: single
+    trigger:
+      - platform: template
+        value_template: >
+          {{ states('sensor.ruuvitag_29ef_lampotila') | is_number and
+             states('sensor.ruuvitag_29ef_lampotila') | float <
+             states('input_number.jaakaappi_lampo_raja') | float(8) - 1 }}
+        for: "00:10:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.jaakaappi_lampo_halytys
+        state: "on"
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.jaakaappi_lampo_halytys }
+      - action: notify.tomi
+        continue_on_error: true
+        data: &jaakaappi_ok
+          title: "Jääkaappi kunnossa"
+          message: "Jääkaapin lämpötila on palautunut ({{ states('sensor.ruuvitag_29ef_lampotila') | float(0) | round(1) }} °C)."
+          data: { tag: jaakaappi_lampo }
+      - action: notify.puoliso
+        continue_on_error: true
+        data: *jaakaappi_ok
+
+  - alias: Jääkaapin lämpötilahälytys kuitattu puhelimesta
+    mode: single
+    trigger:
+      - platform: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: JAAKAAPPI_KUITTAA
+    action:
+      - action: script.jaakaappi_lampo_kuittaa
+
+  # Anturi ei vastaa 2 tuntiin (RuuviTagin paristo tai kantama)
+  - alias: Jääkaapin anturi ei vastaa
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: sensor.ruuvitag_29ef_lampotila
+        to: [unavailable, unknown]
+        for: "02:00:00"
+    action:
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: "Jääkaapin lämpöanturi ei vastaa"
+          message: "RuuviTag ei ole lähettänyt lämpötilaa 2 tuntiin. Tarkista paristo tai Bluetooth-yhteys."
+          data: { tag: jaakaappi_anturi }

@@ -1,0 +1,104 @@
+# ============================================================
+# LOMAMOODI - Hue-valot + LG-televisio
+# Auringonlaskun jälkeen valot ja TV simuloivat asumista klo 22 asti.
+# ============================================================
+
+input_boolean:
+  lomamoodi:
+    name: Lomamoodi
+    icon: mdi:beach
+
+automation:
+  - alias: Lomamoodi valot ja TV
+    mode: restart
+    trigger:
+      - platform: sun
+        event: sunset
+      - platform: state
+        entity_id: input_boolean.lomamoodi
+        to: "on"
+    condition:
+      - condition: state
+        entity_id: input_boolean.lomamoodi
+        state: "on"
+      - condition: state
+        entity_id: sun.sun
+        state: "below_horizon"
+      - condition: time
+        before: "22:00:00"
+    action:
+      - variables:
+          valot:
+            - light.makuuhuone_katto
+            - light.tyohuone_katto
+          tv: media_player.olohuone_elisa_viihde
+
+      - service: notify.tomi
+        data:
+          title: "Lomamoodi"
+          message: "Lomamoodi käynnistyi."
+
+      # Televisio päälle satunnaisen viiveen jälkeen
+      - delay:
+          minutes: "{{ range(0, 20) | random }}"
+      - service: media_player.turn_on
+        target:
+          entity_id: "{{ tv }}"
+      - delay: "00:00:25"
+#      - service: webostv.command
+#        target:
+#          entity_id: "{{ tv }}"
+#        data:
+#          command: system.launcher/launch
+#          payload:
+#            id: com.netgem.elisa.launcher
+#      - delay: "00:00:10"
+#      - service: media_player.volume_set
+#        target:
+#          entity_id: "{{ tv }}"
+#        data:
+#          volume_level: 0.08
+
+      # Valot vuorotellen satunnaisesti kunnes kello on 22 tai kytkin sammutetaan
+      - repeat:
+          while:
+            - condition: state
+              entity_id: input_boolean.lomamoodi
+              state: "on"
+            - condition: time
+              before: "22:00:00"
+          sequence:
+            - variables:
+                valo: "{{ valot | random }}"
+            - choose:
+                - conditions:
+                    - condition: template
+                      value_template: "{{ is_state(valo, 'on') }}"
+                  sequence:
+                    - service: light.turn_off
+                      target:
+                        entity_id: "{{ valo }}"
+              default:
+                - service: light.turn_on
+                  target:
+                    entity_id: "{{ valo }}"
+                  data:
+                    brightness_pct: "{{ range(40, 90) | random }}"
+                    transition: 3
+            # Odotus keskeytyy heti, jos lomamoodi kytketään pois
+            - wait_template: "{{ is_state('input_boolean.lomamoodi', 'off') }}"
+              timeout:
+                minutes: "{{ range(7, 26) | random }}"
+              continue_on_timeout: true
+
+      # Lopetus: satunnainen viive, sitten kaikki pois
+      - delay:
+          minutes: "{{ range(0, 40) | random }}"
+      - service: light.turn_off
+        target:
+          entity_id: "{{ valot }}"
+        data:
+          transition: 5
+      - service: media_player.turn_off
+        target:
+          entity_id: "{{ tv }}"

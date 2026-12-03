@@ -1,0 +1,136 @@
+# KUUKAUSIRUUDUKKO TABLETILLE (välilehti Kuukausi)
+# Tallenna: /config/packages/kalenteri_ruudukko.yaml
+#
+# Hakee yhteisen kalenterin (calendar.yhteinen) merkinnät koko kuukausiruudukon ajalta
+# (maanantaista alkaen, viikko per rivi) ja jakaa ne päiville. Liputus- ja pyhäpäivät tulevat
+# kortissa anturista sensor.liputuspaiva (packages/liputuspaivat.yaml), joten niitä ei haeta
+# kalenterista kahteen kertaan.
+#
+#   input_number.kalenteri_kuukausi_siirto   0 = tämä kuukausi, -1 edellinen, 1 seuraava ...
+#   sensor.kalenteri_ruudukko                tila = kuukauden nimi ja vuosi
+#     viikot  [{vko, paivat: [{pvm, pv, oma (kuuluu kuukauteen), t: ['18.00 Sähly', ...]}]}]
+#
+# Kuvaustilassa (packages/kuvaustila.yaml) näytetään oikeiden merkintöjen sijaan keksityt.
+# Siirto palaa nollaan keskiyöllä, jotta tabletti näyttää aamulla aina kuluvan kuukauden.
+
+input_number:
+  kalenteri_kuukausi_siirto:
+    name: Kuukausiruudukon siirto
+    min: -12
+    max: 12
+    step: 1
+    mode: box
+    icon: mdi:calendar-arrow-right
+
+template:
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+      - trigger: homeassistant
+        event: start
+      - trigger: time
+        at: "00:00:30"
+      - trigger: state
+        entity_id: [input_number.kalenteri_kuukausi_siirto, input_boolean.kuvaustila]
+    actions:
+      - variables:
+          siirto: "{{ states('input_number.kalenteri_kuukausi_siirto') | int(0) }}"
+          kk_alku: >
+            {% set k = now().year * 12 + now().month - 1 + siirto | int %}
+            {{ today_at().replace(year=k // 12, month=k % 12 + 1, day=1).isoformat() }}
+          ruudukko_alku: >
+            {% set a = kk_alku | as_datetime %}
+            {{ (a - timedelta(days=a.weekday())).isoformat() }}
+          viikkoja: >
+            {% set a = kk_alku | as_datetime %}
+            {% set k = a.year * 12 + a.month %}
+            {% set seur = a.replace(year=k // 12, month=k % 12 + 1, day=1) %}
+            {% set pituus = (seur.date() - a.date()).days %}
+            {{ ((a.weekday() + pituus + 6) // 7) | int }}
+          vastaus: {}
+      - action: calendar.get_events
+        continue_on_error: true
+        target: { entity_id: calendar.yhteinen }
+        data:
+          start_date_time: "{{ ruudukko_alku }}"
+          end_date_time: "{{ ((ruudukko_alku | as_datetime) + timedelta(days=7 * viikkoja | int)).isoformat() }}"
+        response_variable: vastaus
+      - variables:
+          tapahtumat: >
+            {% if is_state('input_boolean.kuvaustila', 'on') %}
+              {% set ma = today_at() - timedelta(days=now().weekday()) %}
+              {% set k = [(0, 17, 'Sählyvuoro'), (1, -1, 'Roskapäivä'), (1, 18, 'Kuoroharjoitukset'), (2, 9, 'Hammaslääkäri'),
+                          (3, 16, 'Uimahalli'), (4, 19, 'Saunailta'), (5, 10, 'Pihatalkoot'), (6, 12, 'Sunnuntailounas'),
+                          (9, 18, 'Vanhempainilta'), (12, 17, 'Sählyvuoro'), (16, 19, 'Saunailta')] %}
+              {% set ns = namespace(l=[]) %}
+              {% for p, h, o in k %}
+                {% set d = ma + timedelta(days=p) %}
+                {% if h < 0 %}
+                  {% set ns.l = ns.l + [{'start': d.date() | string, 'end': (d + timedelta(days=1)).date() | string, 'summary': o}] %}
+                {% else %}
+                  {% set ns.l = ns.l + [{'start': (d + timedelta(hours=h)).isoformat(), 'end': (d + timedelta(hours=h + 1)).isoformat(), 'summary': o}] %}
+                {% endif %}
+              {% endfor %}
+              {{ ns.l }}
+            {% else %}
+              {{ (vastaus or {}).get('calendar.yhteinen', {}).get('events', []) }}
+            {% endif %}
+    sensor:
+      - name: Kalenteri ruudukko
+        unique_id: kalenteri_ruudukko
+        icon: mdi:calendar-month
+        state: >
+          {% set a = kk_alku | as_datetime %}
+          {{ ['Tammikuu','Helmikuu','Maaliskuu','Huhtikuu','Toukokuu','Kesäkuu','Heinäkuu','Elokuu','Syyskuu','Lokakuu','Marraskuu','Joulukuu'][a.month - 1] }} {{ a.year }}
+        attributes:
+          viikot: >
+            {% set a = kk_alku | as_datetime %}
+            {% set r0 = ruudukko_alku | as_datetime %}
+            {# tapahtumat aikaväleiksi #}
+            {% set ns = namespace(e=[]) %}
+            {% for e in tapahtumat %}
+              {% set koko = e.start | length == 10 %}
+              {% if koko %}
+                {% set s = today_at().replace(year=e.start[:4] | int, month=e.start[5:7] | int, day=e.start[8:10] | int) %}
+                {% set t = today_at().replace(year=e.end[:4] | int, month=e.end[5:7] | int, day=e.end[8:10] | int) %}
+              {% else %}
+                {% set s = e.start | as_datetime | as_local %}
+                {% set t = e.end | as_datetime | as_local %}
+              {% endif %}
+              {% set ns.e = ns.e + [{'s': s, 't': t, 'koko': koko, 'o': e.summary | default('(ei otsikkoa)', true)}] %}
+            {% endfor %}
+            {% set out = namespace(v=[]) %}
+            {% for w in range(viikkoja | int) %}
+              {% set vk = namespace(p=[]) %}
+              {% for i in range(7) %}
+                {% set d0 = r0 + timedelta(days=7 * w + i) %}
+                {% set d1 = d0 + timedelta(days=1) %}
+                {% set pv = namespace(t=[]) %}
+                {% for e in ns.e | sort(attribute='s') %}
+                  {% if e.s < d1 and e.t > d0 %}
+                    {% set pv.t = pv.t + [(e.s.strftime('%-H.%M') ~ ' ' if not e.koko and e.s >= d0 else '') ~ e.o] %}
+                  {% endif %}
+                {% endfor %}
+                {% set vk.p = vk.p + [{'pvm': d0.date() | string, 'pv': d0.day, 'oma': d0.month == a.month, 't': pv.t}] %}
+              {% endfor %}
+              {% set out.v = out.v + [{'vko': (r0 + timedelta(days=7 * w)).isocalendar()[1], 'paivat': vk.p}] %}
+            {% endfor %}
+            {{ out.v }}
+
+automation:
+  - alias: Kuukausiruudukko - takaisin kuluvaan kuukauteen
+    mode: single
+    triggers:
+      - trigger: time
+        at: "00:00:05"
+      # Palaa myös, jos ruudukkoa on selattu eikä siihen ole koskettu 10 minuuttiin
+      - trigger: state
+        entity_id: input_number.kalenteri_kuukausi_siirto
+        for: "00:10:00"
+    conditions:
+      - condition: template
+        value_template: "{{ states('input_number.kalenteri_kuukausi_siirto') | int(0) != 0 }}"
+    actions:
+      - action: input_number.set_value
+        target: { entity_id: input_number.kalenteri_kuukausi_siirto }
+        data: { value: 0 }

@@ -1,0 +1,549 @@
+# SAUNAN LÄMMITYKSEN SEURANTA JA OPPIVA LÄMPENEMISARVIO (Harvia / MyHarvia, HACS)
+# Tallenna: /config/packages/sauna_lammitysseuranta.yaml
+#
+# LÄHTÖKOHDAT
+#   * Sauna lähtee aina talon sisälämmöstä (n. 22 °C). Alkulämpönä käytetään
+#     sisälämpöanturia sensor.keittio_ikea_lampomittari_lampotila.
+#   * MyHarvia-anturi huomaa lämmityksen vasta yli 40 °C:ssa. Vaihetta
+#     sisälämpö -> 40 °C ei siis nähdä anturista, vaan se:
+#       - arvioidaan opitulla "alkuvaiheen" nopeudella, tai
+#       - mitataan tarkasti, jos painat "Aloitin saunan lämmityksen" -nappia
+#         (script.sauna_aloitettu) kiuasta käynnistäessäsi. Nappi myös kertoo
+#         heti, milloin sauna on valmis.
+#   * 40 °C:sta ylöspäin anturi mittaa, ja malli oppii jokaisen 10 °C:n
+#     jakson (40-50, 50-60 ...) keston. Vajaat jaksot skaalataan.
+#   * Tavoitelämpö asetetaan säätimellä input_number.sauna_tavoite (sama kuin
+#     kiukaan termostaatti), koska anturi ei tiedä kiukaan asetusta.
+#
+# Opittu malli (minuuttia per 10 °C) liukuvana keskiarvona, uusin kerta 30 %
+# painolla. Jakso opitaan vain, jos ovi pysyi kiinni. Malli ja 10 viimeisintä
+# lämmitystä säilyvät uudelleenkäynnistyksissä.
+#
+# Oletukset ennen oppimista (6,8 kW kiuas): alkuvaihe 11 min / 10 °C,
+# 40-60 °C 7, 60-80 °C 8, 80-90 °C 10 min / 10 °C => 22 -> 80 °C noin 50 min.
+#
+# Lämpötila: climate.harvia_sauna_termostaatti, attribuutti current_temperature.
+# Ovianturi: binary_sensor.harvia_sauna_ovi, sisälämpö: keittiön IKEA-lämpömittari.
+# Ilmoitukset: notify.tomi ja script.tabletti_puhu (packages/ilmoitukset.yaml).
+
+template:
+  # ---------- 1. Lähde-entiteetit ----------
+  - sensor:
+      - name: Sauna seuranta lampo
+        unique_id: sauna_seuranta_lampo
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        availability: "{{ state_attr('climate.harvia_sauna_termostaatti', 'current_temperature') | is_number }}"
+        state: "{{ state_attr('climate.harvia_sauna_termostaatti', 'current_temperature') | float }}"
+      - name: Sauna seuranta tavoite
+        unique_id: sauna_seuranta_tavoite
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: "{{ states('input_number.sauna_tavoite') | float(78) }}"
+      - name: Sauna seuranta alkulampo
+        unique_id: sauna_seuranta_alkulampo
+        unit_of_measurement: "°C"
+        device_class: temperature
+        # Saunan lähtölämpö = talon sisälämpö (oletus 22 °C, jos anturi ei vastaa)
+        state: "{{ states('sensor.keittio_ikea_lampomittari_lampotila') | float(22) }}"
+  - binary_sensor:
+      # Lämmitys käynnissä: anturi on yli 40 °C:ssa, lukema päivittyy ja lämpö nousee.
+      # Päättyy, kun
+      #   - lukema ei ole muuttunut 10 minuuttiin (MyHarvia lakkaa raportoimasta
+      #     saunomisen jälkeen ja viimeisin lukema jää "jumiin"), tai
+      #   - lämpö laskee selvästi tai putoaa alle 38 °C.
+      - name: Sauna seuranta lammitys
+        unique_id: sauna_seuranta_lammitys
+        icon: mdi:fire
+        availability: "{{ states('sensor.sauna_seuranta_lampo') | is_number }}"
+        state: >
+          {% set t = states('sensor.sauna_seuranta_lampo') | float(0) %}
+          {% set d = states('sensor.sauna_lampenemisnopeus') | float(0) * 60 %}
+          {% set e = states.sensor.sauna_seuranta_lampo %}
+          {% set tuore = e is not none and (now() - e.last_changed).total_seconds() < 600 %}
+          {% if this.state == 'on' %}
+            {{ tuore and t >= 38 and d > -0.3 }}
+          {% else %}
+            {# Alkaa vain nousevassa, päivittyvässä lämmössä #}
+            {{ tuore and t >= 40 and d > 0.05 }}
+          {% endif %}
+        delay_on: "00:01:00"
+        delay_off: "00:05:00"
+      - name: Sauna seuranta ovi
+        unique_id: sauna_seuranta_ovi
+        device_class: door
+        state: "{{ is_state('binary_sensor.harvia_sauna_ovi', 'on') }}"
+
+  # ---------- 2. Opittu malli + historia (säilyy uudelleenkäynnistyksissä) ----------
+  - triggers:
+      - trigger: event
+        event_type: sauna_malli_paivita
+      - trigger: event
+        event_type: sauna_historia_lisaa
+      - trigger: event
+        event_type: sauna_malli_nollaa
+    sensor:
+      - name: Saunan lampenemismalli
+        unique_id: sauna_lampenemismalli
+        icon: mdi:chart-bell-curve-cumulative
+        unit_of_measurement: näytettä
+        state: >
+          {% set e = trigger.event.event_type %}
+          {% set n = (this.attributes.get('naytteet') or {}).values() | map('int') | sum %}
+          {{ 0 if e == 'sauna_malli_nollaa' else n + (1 if e == 'sauna_malli_paivita' else 0) }}
+        attributes:
+          # Minuuttia per 10 °C. Avain "alku" = sisälämpö -> 40 °C,
+          # "40" = 40-50 °C, "50" = 50-60 °C jne.
+          kaistat: >
+            {% set e = trigger.event.event_type %}
+            {% set vanha = dict(this.attributes.get('kaistat') or {}) %}
+            {% if e == 'sauna_malli_nollaa' %}{{ {} }}
+            {% elif e == 'sauna_malli_paivita' %}
+              {% set k = trigger.event.data.kaista | string %}
+              {% set x = trigger.event.data.minuutit | float %}
+              {% set n = (this.attributes.get('naytteet') or {}).get(k, 0) | int %}
+              {% set uusi = x if n == 0 else (vanha.get(k, x) | float) * 0.7 + x * 0.3 %}
+              {% set ns = namespace(l=[]) %}
+              {% for kk, vv in vanha.items() if kk != k %}{% set ns.l = ns.l + [(kk, vv)] %}{% endfor %}
+              {{ dict(ns.l + [(k, uusi | round(2))]) }}
+            {% else %}{{ vanha }}{% endif %}
+          naytteet: >
+            {% set e = trigger.event.event_type %}
+            {% set vanha = dict(this.attributes.get('naytteet') or {}) %}
+            {% if e == 'sauna_malli_nollaa' %}{{ {} }}
+            {% elif e == 'sauna_malli_paivita' %}
+              {% set k = trigger.event.data.kaista | string %}
+              {% set ns = namespace(l=[]) %}
+              {% for kk, vv in vanha.items() if kk != k %}{% set ns.l = ns.l + [(kk, vv)] %}{% endfor %}
+              {{ dict(ns.l + [(k, (vanha.get(k, 0) | int) + 1)]) }}
+            {% else %}{{ vanha }}{% endif %}
+          historia: >
+            {% set e = trigger.event.event_type %}
+            {% set vanha = this.attributes.get('historia') or [] %}
+            {% if e == 'sauna_malli_nollaa' %}{{ [] }}
+            {% elif e == 'sauna_historia_lisaa' %}
+              {% set d = trigger.event.data %}
+              {{ (vanha + [{'pvm': d.pvm, 'alku': d.alku, 'tavoite': d.tavoite, 'kesto': d.kesto,
+                            'ennuste': d.ennuste, 'ovi': d.ovi, 'mitattu': d.mitattu}])[-10:] }}
+            {% else %}{{ vanha }}{% endif %}
+          paivitetty: "{{ now().isoformat() }}"
+
+  # ---------- 3. Arviot ----------
+  - sensor:
+      # Lämpenemisaika tavoitteeseen (min):
+      #   lämmitys käynnissä        -> nykyisestä saunan lämmöstä
+      #   nappia painettu, ei vielä -> kokonaisarvio sisälämmöstä miinus kulunut aika
+      #   muuten                    -> "jos käynnistän nyt" sisälämmöstä
+      - name: Sauna lammitysaika arvio
+        unique_id: sauna_lammitysaika_arvio
+        icon: mdi:timer-sand
+        unit_of_measurement: min
+        availability: "{{ states('sensor.sauna_seuranta_tavoite') | is_number }}"
+        state: >
+          {% set tav = states('sensor.sauna_seuranta_tavoite') | float %}
+          {% set huone = states('sensor.sauna_seuranta_alkulampo') | float(22) %}
+          {% set t = states('sensor.sauna_seuranta_lampo') | float(none) %}
+          {% set k = state_attr('sensor.saunan_lampenemismalli', 'kaistat') or {} %}
+          {% set oletus = {'alku': 11, '40': 7, '50': 7, '60': 8, '70': 8, '80': 10, '90': 12, '100': 14, '110': 14} %}
+          {% set kaynnissa = is_state('binary_sensor.sauna_seuranta_lammitys', 'on') and t is not none %}
+          {% set a = t if kaynnissa else huone %}
+          {% set ns = namespace(m=0) %}
+          {% if a < 40 %}
+            {% set ns.m = ([tav, 40] | min - a) / 10 * (k.get('alku', oletus['alku']) | float) %}
+            {% set a = 40 %}
+          {% endif %}
+          {% for f in range(((a // 10) * 10) | int, (tav | int) + 10, 10) %}
+            {% set lo = [a, f] | max %}{% set hi = [tav, f + 10] | min %}
+            {% if hi > lo %}
+              {% set ns.m = ns.m + (hi - lo) / 10 * (k.get(f | string, oletus.get(f | string, 10)) | float) %}
+            {% endif %}
+          {% endfor %}
+          {% if not kaynnissa and is_state('input_boolean.sauna_kaynnistetty_kasin', 'on') %}
+            {% set kulunut = (now().timestamp() - (state_attr('input_datetime.sauna_kaynnistetty', 'timestamp') | float(0))) / 60 %}
+            {{ [ns.m - kulunut, 1] | max | round(0) | int }}
+          {% else %}
+            {{ [ns.m, 0] | max | round(0) | int }}
+          {% endif %}
+      - name: Sauna valmis arviolta
+        unique_id: sauna_valmis_arviolta
+        icon: mdi:clock-check-outline
+        device_class: timestamp
+        availability: >
+          {{ (is_state('binary_sensor.sauna_seuranta_lammitys', 'on')
+              or is_state('input_boolean.sauna_kaynnistetty_kasin', 'on'))
+             and states('sensor.sauna_lammitysaika_arvio') | is_number }}
+        state: >
+          {{ (now() + timedelta(minutes=states('sensor.sauna_lammitysaika_arvio') | int)).isoformat() }}
+
+# Lämpötilan muutosnopeus (°C/s, 10 min ikkuna) lämmityksen päättymisen tunnistukseen
+sensor:
+  - platform: statistics
+    name: Sauna lampenemisnopeus
+    unique_id: sauna_lampenemisnopeus
+    entity_id: sensor.sauna_seuranta_lampo
+    state_characteristic: change_second
+    max_age: { minutes: 10 }
+    sampling_size: 200
+    keep_last_sample: true
+    precision: 5
+
+# ---------- 4. Apuvälineet ----------
+input_boolean:
+  sauna_seuranta_ilmoitukset:
+    name: Sauna lämmitysilmoitukset
+    icon: mdi:bell-ring
+  sauna_kaynnistetty_kasin:
+    name: Saunan lämmitys aloitettu (nappi)
+    icon: mdi:gesture-tap
+  sauna_sessio_mitattu:
+    name: Sauna lämmityskerran alku mitattu (nappi)
+  sauna_kaista_hairio:
+    name: Sauna seuranta jaksossa häiriö (ovi)
+  sauna_valmis_ilmoitettu:
+    name: Sauna valmis-ilmoitus lähetetty
+
+input_number:
+  sauna_tavoite:
+    name: Saunan tavoitelämpö (sama kuin kiukaan asetus)
+    min: 50
+    max: 110
+    step: 1
+    mode: slider
+    unit_of_measurement: °C
+  sauna_kaista_lampo:
+    name: Sauna seuranta jakson alkulämpö
+    min: -1
+    max: 150
+    step: 0.1
+    mode: box
+  sauna_sessio_alkulampo:
+    name: Sauna lämmityksen alkulämpö
+    min: -40
+    max: 150
+    step: 0.1
+    mode: box
+    unit_of_measurement: °C
+  sauna_sessio_ennuste:
+    name: Sauna lämmityksen alkuennuste
+    min: 0
+    max: 600
+    step: 1
+    mode: box
+    unit_of_measurement: min
+
+input_datetime:
+  sauna_kaynnistetty:
+    name: Saunan lämmitys aloitettu klo (nappi)
+    has_date: true
+    has_time: true
+  sauna_kaista_alku:
+    name: Sauna seuranta jakso alkoi
+    has_date: true
+    has_time: true
+  sauna_sessio_alku:
+    name: Sauna lämmitys alkoi
+    has_date: true
+    has_time: true
+
+script:
+  sauna_aloitettu:
+    alias: Aloitin saunan lämmityksen
+    icon: mdi:fire
+    mode: single
+    sequence:
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.sauna_kaynnistetty }
+        data: { timestamp: "{{ now().timestamp() }}" }
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.sauna_kaista_hairio }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.sauna_kaynnistetty_kasin }
+      - delay: "00:00:03"   # arvio päivittyy
+      - variables:
+          arvio: "{{ states('sensor.sauna_lammitysaika_arvio') | int(0) }}"
+      - action: input_number.set_value
+        target: { entity_id: input_number.sauna_sessio_ennuste }
+        data: { value: "{{ arvio }}" }
+      - action: input_number.set_value
+        target: { entity_id: input_number.sauna_sessio_alkulampo }
+        data: { value: "{{ states('sensor.sauna_seuranta_alkulampo') | float(22) }}" }
+      - if:
+          - condition: state
+            entity_id: input_boolean.sauna_seuranta_ilmoitukset
+            state: "on"
+        then:
+          - action: notify.tomi
+            data:
+              title: "Sauna lämpenee"
+              message: >
+                Valmis arviolta klo {{ (now() + timedelta(minutes=arvio)).strftime('%H.%M') }}
+                ({{ arvio }} min, {{ states('sensor.sauna_seuranta_tavoite') | int }} °C).
+
+  sauna_malli_nollaa:
+    alias: Saunan lämpenemismallin nollaus
+    icon: mdi:restore
+    sequence:
+      - event: sauna_malli_nollaa
+        event_data: {}
+
+# ---------- 5. Seuranta-automaatiot ----------
+automation:
+  # Nappi unohtui päälle (kiuas ei käynnistynyt): nollataan 2 h kuluttua
+  - alias: Sauna nappimerkintä vanhenee
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: input_boolean.sauna_kaynnistetty_kasin
+        to: "on"
+        for: "02:00:00"
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.sauna_kaynnistetty_kasin }
+
+  - alias: Sauna lämmityksen seuranta
+    mode: queued
+    max: 20
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.sauna_seuranta_lammitys
+        from: "off"
+        to: "on"
+        id: alku
+      - platform: state
+        entity_id: binary_sensor.sauna_seuranta_lammitys
+        from: "on"
+        to: "off"
+        id: loppu
+      - platform: state
+        entity_id: binary_sensor.sauna_seuranta_ovi
+        to: "on"
+        id: ovi
+      - platform: state
+        entity_id: sensor.sauna_seuranta_lampo
+        id: lampo
+    action:
+      - choose:
+          # ---- Anturi huomasi lämmityksen (yli 40 °C) ----
+          - conditions:
+              - condition: trigger
+                id: alku
+            sequence:
+              - variables:
+                  t: "{{ states('sensor.sauna_seuranta_lampo') | float(40) }}"
+                  huone: "{{ states('sensor.sauna_seuranta_alkulampo') | float(22) }}"
+                  tav: "{{ states('sensor.sauna_seuranta_tavoite') | float(78) }}"
+                  painettu: >
+                    {{ is_state('input_boolean.sauna_kaynnistetty_kasin', 'on')
+                       and now().timestamp() - (state_attr('input_datetime.sauna_kaynnistetty', 'timestamp') | float(0)) < 7200 }}
+                  alku_min: >
+                    {{ (now().timestamp() - (state_attr('input_datetime.sauna_kaynnistetty', 'timestamp') | float(0))) / 60 }}
+                  # Alkuvaiheen (sisälämpö -> nykyinen) arvio opitulla tai oletusnopeudella
+                  alku_arvio: >
+                    {% set k = state_attr('sensor.saunan_lampenemismalli', 'kaistat') or {} %}
+                    {{ ([t - huone, 0] | max) / 10 * (k.get('alku', 11) | float) }}
+              # Nappia painettu: alkuvaihe mitattiin -> opitaan se
+              - if:
+                  - condition: template
+                    value_template: >
+                      {{ painettu and (t - huone) >= 8
+                         and is_state('input_boolean.sauna_kaista_hairio', 'off')
+                         and 2 <= (alku_min * 10 / (t - huone)) <= 60 }}
+                then:
+                  - event: sauna_malli_paivita
+                    event_data:
+                      kaista: alku
+                      minuutit: "{{ (alku_min * 10 / (t - huone)) | round(2) }}"
+              - if:
+                  - condition: template
+                    value_template: "{{ painettu }}"
+                then:
+                  - action: input_datetime.set_datetime
+                    target: { entity_id: input_datetime.sauna_sessio_alku }
+                    data: { timestamp: "{{ state_attr('input_datetime.sauna_kaynnistetty', 'timestamp') }}" }
+                  - action: input_boolean.turn_on
+                    target: { entity_id: input_boolean.sauna_sessio_mitattu }
+                else:
+                  # Alkuhetki arvioidaan taaksepäin: nyt - alkuvaiheen arvio
+                  - action: input_datetime.set_datetime
+                    target: { entity_id: input_datetime.sauna_sessio_alku }
+                    data: { timestamp: "{{ now().timestamp() - alku_arvio * 60 }}" }
+                  - action: input_boolean.turn_off
+                    target: { entity_id: input_boolean.sauna_sessio_mitattu }
+                  - action: input_number.set_value
+                    target: { entity_id: input_number.sauna_sessio_alkulampo }
+                    data: { value: "{{ huone }}" }
+              - action: input_boolean.turn_off
+                target: { entity_id: input_boolean.sauna_kaynnistetty_kasin }
+              # Jaksoseuranta alkaa nykyisestä lämmöstä (vajaa jakso skaalataan)
+              - action: input_number.set_value
+                target: { entity_id: input_number.sauna_kaista_lampo }
+                data: { value: "{{ t }}" }
+              - action: input_datetime.set_datetime
+                target: { entity_id: input_datetime.sauna_kaista_alku }
+                data: { timestamp: "{{ now().timestamp() }}" }
+              - action: input_boolean.turn_off
+                target: { entity_id: input_boolean.sauna_kaista_hairio }
+              - delay: "00:00:03"   # arvio päivittyy käynnissä-tilaan
+              - variables:
+                  jaljella: "{{ states('sensor.sauna_lammitysaika_arvio') | int(0) }}"
+              - if:
+                  - condition: template
+                    value_template: "{{ not painettu }}"
+                then:
+                  - action: input_number.set_value
+                    target: { entity_id: input_number.sauna_sessio_ennuste }
+                    data: { value: "{{ (alku_arvio + jaljella) | round(0) }}" }
+              - if:
+                  - condition: template
+                    value_template: "{{ t >= tav }}"
+                then:
+                  - action: input_boolean.turn_on
+                    target: { entity_id: input_boolean.sauna_valmis_ilmoitettu }
+                else:
+                  - action: input_boolean.turn_off
+                    target: { entity_id: input_boolean.sauna_valmis_ilmoitettu }
+                  # Ilmoitus vain, jos nappia ei painettu (silloin ilmoitus tuli jo)
+                  - if:
+                      - condition: template
+                        value_template: >
+                          {{ not painettu and is_state('input_boolean.sauna_seuranta_ilmoitukset', 'on') }}
+                    then:
+                      - action: notify.tomi
+                        data:
+                          title: "Sauna lämpenee"
+                          message: >
+                            Saunassa {{ t | round(0) | int }} °C. Valmis arviolta klo
+                            {{ (now() + timedelta(minutes=jaljella)).strftime('%H.%M') }} ({{ jaljella }} min).
+
+          # ---- Lämmitys päättyi ----
+          - conditions:
+              - condition: trigger
+                id: loppu
+            sequence:
+              - action: input_number.set_value
+                target: { entity_id: input_number.sauna_kaista_lampo }
+                data: { value: -1 }
+
+          # ---- Ovi avattiin: meneillään oleva jakso ei kelpaa oppimiseen ----
+          - conditions:
+              - condition: trigger
+                id: ovi
+              - condition: template
+                value_template: >
+                  {{ is_state('binary_sensor.sauna_seuranta_lammitys', 'on')
+                     or is_state('input_boolean.sauna_kaynnistetty_kasin', 'on') }}
+            sequence:
+              - action: input_boolean.turn_on
+                target: { entity_id: input_boolean.sauna_kaista_hairio }
+
+          # ---- Lämpötila muuttui lämmityksen aikana ----
+          - conditions:
+              - condition: trigger
+                id: lampo
+              - condition: state
+                entity_id: binary_sensor.sauna_seuranta_lammitys
+                state: "on"
+              - condition: template
+                value_template: >
+                  {{ trigger.from_state is not none and trigger.to_state is not none
+                     and trigger.from_state.state | is_number
+                     and trigger.to_state.state | is_number }}
+            sequence:
+              - variables:
+                  vanha: "{{ trigger.from_state.state | float }}"
+                  uusi: "{{ trigger.to_state.state | float }}"
+                  tav: "{{ states('sensor.sauna_seuranta_tavoite') | float(0) }}"
+                  kv: "{{ (vanha // 10) | int }}"
+                  ku: "{{ (uusi // 10) | int }}"
+              # (a) Ylitettiin 10 °C:n raja ylöspäin
+              - if:
+                  - condition: template
+                    value_template: >
+                      {{ ku > kv and is_state('input_boolean.sauna_valmis_ilmoitettu', 'off') }}
+                then:
+                  - variables:
+                      alku_l: "{{ states('input_number.sauna_kaista_lampo') | float(-1) }}"
+                      b: "{{ ku * 10 }}"
+                      minuutit: >
+                        {{ (now().timestamp() - (state_attr('input_datetime.sauna_kaista_alku', 'timestamp') | float(0))) / 60 }}
+                  # Jakso opitaan (vajaa jakso skaalataan 10 asteeseen)
+                  - if:
+                      - condition: template
+                        value_template: >
+                          {{ ku - kv == 1 and alku_l >= 40 and ((alku_l // 10) * 10) | int == b - 10
+                             and (b - alku_l) >= 4 and b <= tav
+                             and is_state('input_boolean.sauna_kaista_hairio', 'off')
+                             and 2 <= (minuutit * 10 / (b - alku_l)) <= 60 }}
+                    then:
+                      - event: sauna_malli_paivita
+                        event_data:
+                          kaista: "{{ b - 10 }}"
+                          minuutit: "{{ (minuutit * 10 / (b - alku_l)) | round(2) }}"
+                  - action: input_number.set_value
+                    target: { entity_id: input_number.sauna_kaista_lampo }
+                    data: { value: "{{ b }}" }
+                  - action: input_datetime.set_datetime
+                    target: { entity_id: input_datetime.sauna_kaista_alku }
+                    data: { timestamp: "{{ now().timestamp() }}" }
+                  - action: input_boolean.turn_off
+                    target: { entity_id: input_boolean.sauna_kaista_hairio }
+              # (b) Tavoite saavutettiin: viimeinen vajaa jakso, ilmoitus ja historia
+              - if:
+                  - condition: template
+                    value_template: >
+                      {{ tav > 0 and uusi >= tav
+                         and is_state('input_boolean.sauna_valmis_ilmoitettu', 'off') }}
+                then:
+                  - variables:
+                      alku_l: "{{ states('input_number.sauna_kaista_lampo') | float(-1) }}"
+                      jakso_min: >
+                        {{ (now().timestamp() - (state_attr('input_datetime.sauna_kaista_alku', 'timestamp') | float(0))) / 60 }}
+                      asteet: "{{ uusi - alku_l }}"
+                      kesto: >
+                        {{ ((now().timestamp() - (state_attr('input_datetime.sauna_sessio_alku', 'timestamp') | float(0))) / 60) | round(0) | int }}
+                      ennuste: "{{ states('input_number.sauna_sessio_ennuste') | int(0) }}"
+                      ovi_avattu: "{{ is_state('input_boolean.sauna_kaista_hairio', 'on') }}"
+                      mitattu: "{{ is_state('input_boolean.sauna_sessio_mitattu', 'on') }}"
+                  - if:
+                      - condition: template
+                        value_template: >
+                          {{ alku_l >= 40 and alku_l < tav and asteet >= 4 and not ovi_avattu
+                             and 2 <= (jakso_min * 10 / asteet) <= 60 }}
+                    then:
+                      - event: sauna_malli_paivita
+                        event_data:
+                          kaista: "{{ ((alku_l // 10) * 10) | int }}"
+                          minuutit: "{{ (jakso_min * 10 / asteet) | round(2) }}"
+                  - action: input_boolean.turn_on
+                    target: { entity_id: input_boolean.sauna_valmis_ilmoitettu }
+                  - event: sauna_historia_lisaa
+                    event_data:
+                      pvm: "{{ (state_attr('input_datetime.sauna_sessio_alku', 'timestamp') | float(0)) | timestamp_custom('%d.%m. %H:%M') }}"
+                      alku: "{{ states('input_number.sauna_sessio_alkulampo') | float(22) | round(0) | int }}"
+                      tavoite: "{{ tav | round(0) | int }}"
+                      kesto: "{{ kesto }}"
+                      ennuste: "{{ ennuste }}"
+                      ovi: "{{ ovi_avattu }}"
+                      mitattu: "{{ mitattu }}"
+                  - if:
+                      - condition: state
+                        entity_id: input_boolean.sauna_seuranta_ilmoitukset
+                        state: "on"
+                    then:
+                      - action: notify.tomi
+                        data:
+                          title: "Sauna on valmis"
+                          message: >
+                            {{ uusi | round(0) | int }} °C. Lämpeni {{ '' if mitattu else 'noin ' }}{{ kesto }} min
+                            {%- if ennuste > 0 %} (arvio oli {{ ennuste }} min){% endif %}.
+                  # Tabletti sanoo ääneen "Sauna on valmis, hyviä löylyjä!", jos joku on kotona
+                  # (ei ilmoitus-asetuksen takana: kuuluu, vaikka puhelinilmoitukset olisivat pois)
+                  - if:
+                      - condition: template
+                        value_template: "{{ states('zone.home') | int(1) > 0 }}"
+                    then:
+                      - action: script.tabletti_puhu
+                        continue_on_error: true
+                        data:
+                          viesti: "Sauna on valmis, hyviä löylyjä!"

@@ -1,0 +1,376 @@
+# OSTOSLISTA: tuotevalikoima ryhmittäin (ryhmä > alaryhmä > tuote) ja ostoslista
+# Tallenna: /config/packages/ostoslista.yaml
+#
+# Ostoslista on Home Assistantin ostoslista todo.ostoslista (Shopping list -integraatio). Se näkyy
+#   myös puhelimen Home Assistant -sovelluksessa (Tehtävälistat), joten sitä voi käyttää kaupassa.
+#   Jos listaentiteetti tukee kuvausta (esim. Paikallinen tehtävälista), tuotteen ryhmä tallentuu
+#   kuvaukseksi; Shopping list ei tue kuvausta, joten siihen menee pelkkä tuotteen nimi.
+#
+# Tablettinäkymä -> Ostokset:
+#   1. Valitse ryhmä (esim. Maito ja munat). Ryhmät ovat kaupan kulkujärjestyksessä.
+#   2. Halutessasi määrä (numero, esim. 24 tai 400; 0 = ei määrää), sitten tuote valikosta ->
+#      tuote lisätään ostoslistalle muodossa "vadelmalimsa (24)". Jos tuote on jo listalla
+#      ostamatta, sitä ei lisätä toiseen kertaan; uusi määrä päivittää listalla olevan.
+#      Määrä nollautuu lisäyksen jälkeen.
+#   3. Vapaa teksti: kirjoita tuote ja paina "Lisää listalle" tai "Lisää valikoimaan".
+# Valikoiman ylläpito tabletilta:
+#   * Lisää valikoimaan: tuote menee valittuun ryhmään ja alaryhmään (valitaan listalta;
+#     uuden alaryhmän voi kirjoittaa tekstikenttään, joka ohittaa valinnan).
+#   * Poistotila päälle: valikosta valittu tuote poistetaan valikoimasta (ei lisätä listalle).
+#   Omat lisäykset ja poistot säilyvät uudelleenkäynnistyksissä (sensor.ostos_omat).
+# Perusvalikoima on alla sensor.ostos_valikoima -anturissa, rivi per alaryhmä:
+#   Ryhmä|Alaryhmä|tuote, tuote, tuote
+# Sitä voi muokata myös tässä tiedostossa.
+
+input_select:
+  ostos_ryhma:
+    name: Ostosten ryhmä
+    icon: mdi:format-list-group
+    options:
+      - Hedelmät ja vihannekset
+  ostos_tuote:
+    name: Tuote
+    icon: mdi:cart-plus
+    options:
+      - "– valitse tuote –"
+  ostos_alaryhma:
+    name: Alaryhmä
+    icon: mdi:format-list-bulleted
+    options:
+      - Muut
+
+input_number:
+  ostos_maara:
+    name: Määrä
+    min: 0
+    max: 9999
+    step: 1
+    mode: box
+    icon: mdi:numeric
+
+input_text:
+  ostos_vapaa:
+    name: Tuote vapaalla tekstillä
+    max: 60
+    icon: mdi:pencil
+  ostos_uusi_alaryhma:
+    name: Uusi alaryhmä (jos ei listalla)
+    max: 40
+    icon: mdi:playlist-plus
+
+input_boolean:
+  ostos_poistotila:
+    name: Poista valikoimasta -tila
+    icon: mdi:delete-outline
+
+template:
+  # Omat lisäykset ja poistot (säilyvät uudelleenkäynnistyksissä)
+  - triggers:
+      - trigger: event
+        event_type: ostos_valikoima_muutos
+    sensor:
+      - name: Ostos omat
+        unique_id: ostos_omat
+        icon: mdi:playlist-edit
+        state: "{{ (this.attributes.get('lisatyt') or []) | count }}"
+        attributes:
+          lisatyt: >
+            {% set l = this.attributes.get('lisatyt') or [] %}
+            {% set d = trigger.event.data %}
+            {% set rivi = [d.ryhma, d.alaryhma, d.tuote] %}
+            {% if d.toiminto == 'lisaa' %}{{ (l | reject('eq', rivi) | list) + [rivi] }}
+            {% elif d.toiminto == 'poista' %}{{ l | reject('eq', rivi) | list }}
+            {% else %}{{ l }}{% endif %}
+          piilotetut: >
+            {% set p = this.attributes.get('piilotetut') or [] %}
+            {% set d = trigger.event.data %}
+            {% set rivi = [d.ryhma, d.alaryhma, d.tuote] %}
+            {% if d.toiminto == 'poista' %}{{ (p | reject('eq', rivi) | list) + [rivi] }}
+            {% elif d.toiminto == 'lisaa' %}{{ p | reject('eq', rivi) | list }}
+            {% else %}{{ p }}{% endif %}
+
+  - sensor:
+      # Koko valikoima = perusvalikoima + omat lisäykset - poistetut
+      - name: Ostos valikoima
+        unique_id: ostos_valikoima
+        icon: mdi:store
+        unit_of_measurement: tuotetta
+        state: "{{ (this.attributes.get('tuotteet') or []) | count }}"
+        attributes:
+          tuotteet: |
+            {% set perus = '
+            Hedelmät ja vihannekset|Hedelmät|omenat, banaanit, appelsiinit, mandariinit, päärynät, sitruunat, limetit, viinirypäleet, kiivit, ananas, mango, avokadot, melonit
+            Hedelmät ja vihannekset|Marjat|mansikat, mustikat, vadelmat, puolukat, karpalot
+            Hedelmät ja vihannekset|Juurekset|perunat, uudet perunat, porkkanat, sipulit, punasipulit, valkosipuli, punajuuret, lantut, palsternakat, bataatit, inkivääri
+            Hedelmät ja vihannekset|Vihannekset|kurkku, tomaatit, kirsikkatomaatit, paprika, kesäkurpitsa, munakoiso, parsakaali, kukkakaali, kaali, purjo, sienet, herneet, maissi, chili
+            Hedelmät ja vihannekset|Salaatit ja yrtit|jäävuorisalaatti, rucola, pinaatti, salaattisekoitus, persilja, tilli, basilika, korianteri, ruohosipuli
+            Leipä ja leivonnaiset|Leivät|ruisleipä, kauraleipä, sekaleipä, paahtoleipä, patonki, sämpylät, näkkileipä, hapankorput, tortillat, pitaleivät
+            Leipä ja leivonnaiset|Makeat|pulla, korvapuustit, keksit, kakku, munkit
+            Maito ja munat|Maidot|kevytmaito, rasvaton maito, täysmaito, laktoositon maito, kaurajuoma, soijajuoma
+            Maito ja munat|Piimät ja jogurtit|maustamaton jogurtti, maustettu jogurtti, kreikkalainen jogurtti, piimä, viili, juotava jogurtti
+            Maito ja munat|Rahkat ja vanukkaat|maitorahka, maustettu rahka, vanukas, raejuusto
+            Maito ja munat|Kermat|ruokakerma, vispikerma, kermaviili, smetana, ranskankerma, kahvikerma
+            Maito ja munat|Rasvat|voi, levite, margariini
+            Maito ja munat|Munat|kananmunat
+            Juustot|Juustot|viipalejuusto, juustoraaste, edam, emmental, mozzarella, fetajuusto, parmesaani, tuorejuusto, sulatejuusto, halloumi, homejuusto, leipäjuusto
+            Liha|Nauta|naudan jauheliha, sekajauheliha, naudan suikaleet, naudan paisti, pihvit, naudan kuutiot
+            Liha|Sika|porsaan jauheliha, porsaan suikaleet, porsaan fileet, kassler, pekoni, kinkku, porsaan kyljykset
+            Liha|Siipikarja|broilerin fileet, broilerin suikaleet, broilerin koipireidet, kokonainen broileri, kalkkunan fileet, broilerin jauheliha
+            Liha|Makkarat|grillimakkara, nakit, lenkkimakkara, chorizo, meetvursti
+            Liha|Leikkeleet|keittokinkku, kalkkunaleike, broilerileike, salami, maksamakkara
+            Kala|Kalat|lohifileet, kirjolohi, savulohi, graavilohi, silakkafileet, kalapuikot, tonnikalasäilyke, katkaravut, silli
+            Kasviproteiinit|Kasviproteiinit|nyhtökaura, härkis, tofu, soijarouhe, kasvispyörykät, kikherneet, linssit, papusäilyke
+            Valmisruoat|Valmisruoat|lasagne, makaronilaatikko, keitto, pizza, sushi, salaattiannos, pirakat, karjalanpiirakat, lihapullat
+            Kuivatuotteet|Pasta, riisi ja jyvät|spagetti, makaroni, penne, nuudelit, riisi, jasmiiniriisi, basmatiriisi, puuroriisi, ohrasuurimot, bulgur, kuskus, kvinoa
+            Kuivatuotteet|Murot ja puurot|kaurahiutaleet, murot, mysli, granola, puurohiutaleet
+            Kuivatuotteet|Leivonta|vehnäjauhot, ruisjauhot, sokeri, fariinisokeri, tomusokeri, hiiva, leivinjauhe, vaniljasokeri, kaakaojauhe, perunajauhot
+            Kuivatuotteet|Säilykkeet|tomaattimurska, tomaattipyree, kookosmaito, maissisäilyke, ananassäilyke, hilloke, hillo
+            Kuivatuotteet|Kastikkeet|ketsuppi, sinappi, majoneesi, soijakastike, pastakastike, tacokastike, salsa, chilikastike, pesto, grillikastike, salaattikastike
+            Kuivatuotteet|Mausteet|suola, mustapippuri, paprikajauhe, curry, kaneli, oregano, yrttisekoitus, liemikuutiot, fondi, valkosipulijauhe
+            Kuivatuotteet|Öljyt ja etikat|rypsiöljy, oliiviöljy, paistorasva, etikka, balsamietikka
+            Kuivatuotteet|Levitteet|maapähkinävoi, hunaja, suklaalevite
+            Makeiset ja naposteltavat|Naposteltavat|sipsit, popcorn, suolapähkinät, pähkinät, siemenet, kuivatut hedelmät
+            Makeiset ja naposteltavat|Makeiset|suklaa, karkit, lakritsi, purukumi, jäätelö
+            Juomat|Kahvi ja tee|kahvi, espressokahvi, kahvikapselit, tee, kaakao
+            Juomat|Mehut|appelsiinimehu, omenamehu, mehutiiviste, smoothie
+            Juomat|Virvoitusjuomat|limsa, vadelmalimsa, kivennäisvesi, energiajuoma, urheilujuoma
+            Juomat|Alkoholijuomat|olut, alkoholiton olut, siideri, lonkero
+            Pakasteet|Pakasteet|pakastevihannekset, wokkivihannekset, pakastemarjat, ranskalaiset, pakastepizza, jäätelö, pakastekala, pakasteherneet
+            Lemmikit|Koira|koiranruoka, koiran herkut, puruluut, kakkapussit
+            Koti ja siivous|Pyykki ja astiat|pyykinpesuaine, huuhteluaine, astianpesuaine, konetiskiaine, huuhtelukirkaste
+            Koti ja siivous|Paperit|wc-paperi, talouspaperi, nenäliinat, servetit, leivinpaperi, folio, kelmu, pakastepussit
+            Koti ja siivous|Siivous|yleispuhdistusaine, wc-puhdistusaine, tiskiharja, sienet, siivousliinat, roskapussit, biojätepussit
+            Koti ja siivous|Muut|paristot, lamput, kynttilät, tulitikut
+            Hygienia ja terveys|Hygienia|hammastahna, hammasharjat, shampoo, hoitoaine, suihkusaippua, käsisaippua, deodorantti, partaterät, vanulaput, pumpulipuikot
+            Hygienia ja terveys|Terveys|särkylääke, laastarit, vitamiinit, aurinkovoide, käsirasva
+            ' %}
+            {% set omat = state_attr('sensor.ostos_omat', 'lisatyt') or [] %}
+            {% set pois = state_attr('sensor.ostos_omat', 'piilotetut') or [] %}
+            {% set ns = namespace(l=[]) %}
+            {% for rivi in perus.split('\n') if rivi.strip() %}
+              {% set o = rivi.strip().split('|') %}
+              {% for t in o[2].split(',') %}
+                {% set r = [o[0], o[1], t.strip()] %}
+                {% if r not in pois %}{% set ns.l = ns.l + [r] %}{% endif %}
+              {% endfor %}
+            {% endfor %}
+            {% set huonot = ['unknown', 'unavailable', 'none', ''] %}
+            {% set nimet = ns.l | map(attribute=2) | list %}
+            {# omaa lisäystä ei näytetä, jos sama tuote on jo perusvalikoimassa (estää kaksoiskappaleet) #}
+            {% for r in omat if r | count == 3 and r[2] not in nimet and r not in pois
+                              and r[0] not in huonot and r[1] not in huonot and r[2] not in huonot %}
+              {% set ns.l = ns.l + [r] %}
+            {% endfor %}
+            {{ ns.l }}
+
+script:
+  # Lisää tuote ostoslistalle (ei kaksoiskappaleita ostamattomista)
+  ostos_lisaa:
+    alias: Ostoslista - lisää tuote
+    icon: mdi:cart-plus
+    mode: queued
+    fields:
+      tuote: { description: tuotteen nimi }
+      kuvaus: { description: "ryhmä › alaryhmä" }
+      maara: { description: "määrä numerona (1 tai 0 = ei merkintää), yli 1 listalle muodossa tuote (24)" }
+    sequence:
+      - variables:
+          t: "{{ tuote | default('') | trim }}"
+          m: "{{ maara | default(0) | int(0) }}"
+          nimi: "{{ t ~ (' (' ~ m ~ ')' if m > 1 else '') }}"
+      - condition: template
+        value_template: "{{ t not in ['', 'unknown', 'unavailable'] }}"
+      - action: todo.get_items
+        target: { entity_id: todo.ostoslista }
+        data: { status: needs_action }
+        response_variable: nyt
+      # sama tuote ostamatta listalla (määrällä tai ilman)?
+      - variables:
+          vanha: >
+            {% set ns = namespace(v='') %}
+            {% for x in nyt['todo.ostoslista']['items'] | map(attribute='summary') %}
+              {% set perus = x | regex_replace(' \\(\\d+\\)$', '') | trim | lower %}
+              {% if ns.v == '' and perus == t | lower %}{% set ns.v = x %}{% endif %}
+            {% endfor %}
+            {{ ns.v }}
+      - choose:
+          # on jo listalla: päivitä määrä, jos uusi määrä annettiin
+          - conditions: "{{ vanha != '' }}"
+            sequence:
+              - if:
+                  - condition: template
+                    value_template: "{{ m > 1 and vanha != nimi }}"
+                then:
+                  - action: todo.update_item
+                    target: { entity_id: todo.ostoslista }
+                    data: { item: "{{ vanha }}", rename: "{{ nimi }}" }
+          # kuvaus vain, jos lista tukee sitä (ominaisuusbitti 64); Shopping list ei tue
+          - conditions: >
+              {{ ((state_attr('todo.ostoslista', 'supported_features') | int(0)) // 64) % 2 == 1
+                 and (kuvaus | default('')) | length > 0 }}
+            sequence:
+              - action: todo.add_item
+                target: { entity_id: todo.ostoslista }
+                data:
+                  item: "{{ nimi }}"
+                  description: "{{ kuvaus }}"
+        default:
+          - action: todo.add_item
+            target: { entity_id: todo.ostoslista }
+            data:
+              item: "{{ nimi }}"
+      - action: input_number.set_value
+        target: { entity_id: input_number.ostos_maara }
+        data: { value: 1 }
+
+  # Vapaan tekstin tuote ostoslistalle
+  ostos_lisaa_vapaa:
+    alias: Ostoslista - lisää vapaa tuote
+    icon: mdi:cart-plus
+    sequence:
+      - action: script.ostos_lisaa
+        continue_on_error: true
+        data:
+          tuote: "{{ states('input_text.ostos_vapaa') }}"
+          kuvaus: ""
+          maara: "{{ states('input_number.ostos_maara') | int(0) }}"
+      - action: input_text.set_value
+        target: { entity_id: input_text.ostos_vapaa }
+        data: { value: "" }
+
+  # Vapaan tekstin tuote valikoimaan valittuun ryhmään (ja ostoslistalle)
+  ostos_lisaa_valikoimaan:
+    alias: Ostoslista - lisää tuote valikoimaan
+    icon: mdi:playlist-plus
+    sequence:
+      - variables:
+          tuote: "{{ states('input_text.ostos_vapaa') | trim | lower }}"
+          ryhma: "{{ states('input_select.ostos_ryhma') }}"
+          uusi: "{{ states('input_text.ostos_uusi_alaryhma') | trim }}"
+          alaryhma: >
+            {{ uusi if uusi not in ['', 'unknown', 'unavailable']
+               else (states('input_select.ostos_alaryhma') if states('input_select.ostos_alaryhma') not in ['unknown', 'unavailable'] else 'Muut') }}
+      - condition: template
+        value_template: "{{ tuote not in ['', 'unknown', 'unavailable'] }}"
+      - event: ostos_valikoima_muutos
+        event_data: { toiminto: lisaa, ryhma: "{{ ryhma }}", alaryhma: "{{ alaryhma }}", tuote: "{{ tuote }}" }
+      - action: input_text.set_value
+        target: { entity_id: [input_text.ostos_vapaa, input_text.ostos_uusi_alaryhma] }
+        data: { value: "" }
+
+  # Valikoiman muokkaus suoraan (toiminto: lisaa tai poista)
+  ostos_valikoima_muokkaa:
+    alias: Ostoslista - muokkaa valikoimaa
+    icon: mdi:playlist-edit
+    fields:
+      toiminto: { description: lisaa tai poista }
+      ryhma: { description: ryhmä }
+      alaryhma: { description: alaryhmä }
+      tuote: { description: tuote }
+    sequence:
+      - event: ostos_valikoima_muutos
+        event_data: { toiminto: "{{ toiminto }}", ryhma: "{{ ryhma }}", alaryhma: "{{ alaryhma }}", tuote: "{{ tuote }}" }
+
+  ostos_tyhjenna_ostetut:
+    alias: Ostoslista - poista ostetut
+    icon: mdi:playlist-remove
+    sequence:
+      - action: todo.remove_completed_items
+        target: { entity_id: todo.ostoslista }
+
+automation:
+  # Ryhmävalikon vaihtoehdot valikoiman mukaan (järjestys kuten perusvalikoimassa)
+  - alias: Ostoslista - ryhmät
+    mode: queued
+    trigger:
+      - platform: homeassistant
+        event: start
+      - platform: state
+        entity_id: sensor.ostos_valikoima
+    action:
+      - variables:
+          ryhmat: >
+            {% set ns = namespace(r=[]) %}
+            {% for t in state_attr('sensor.ostos_valikoima', 'tuotteet') or [] %}
+              {% if t[0] not in ns.r %}{% set ns.r = ns.r + [t[0]] %}{% endif %}
+            {% endfor %}
+            {{ ns.r }}
+      - condition: template
+        value_template: "{{ ryhmat | count > 0 and ryhmat != state_attr('input_select.ostos_ryhma', 'options') }}"
+      - variables:
+          valittu: "{{ states('input_select.ostos_ryhma') }}"
+      - action: input_select.set_options
+        target: { entity_id: input_select.ostos_ryhma }
+        data: { options: "{{ ryhmat }}" }
+      - if:
+          - condition: template
+            value_template: "{{ valittu in ryhmat }}"
+        then:
+          - action: input_select.select_option
+            target: { entity_id: input_select.ostos_ryhma }
+            data: { option: "{{ valittu }}" }
+      - action: automation.trigger
+        target: { entity_id: automation.ostoslista_tuotteet }
+
+  # Tuotevalikon vaihtoehdot valitun ryhmän mukaan: "Alaryhmä · tuote"
+  - alias: Ostoslista - tuotteet
+    id: ostoslista_tuotteet
+    mode: queued
+    trigger:
+      - platform: state
+        entity_id: input_select.ostos_ryhma
+      - platform: state
+        entity_id: sensor.ostos_valikoima
+    action:
+      - variables:
+          ryhma: "{{ states('input_select.ostos_ryhma') }}"
+          vaihtoehdot: >
+            {% set ns = namespace(l=['– valitse tuote –']) %}
+            {% for t in state_attr('sensor.ostos_valikoima', 'tuotteet') or [] if t[0] == ryhma %}
+              {% set ns.l = ns.l + [t[1] ~ ' · ' ~ t[2]] %}
+            {% endfor %}
+            {{ ns.l }}
+          alaryhmat: >
+            {% set ns = namespace(l=[]) %}
+            {% for t in state_attr('sensor.ostos_valikoima', 'tuotteet') or [] if t[0] == ryhma and t[1] not in ns.l %}
+              {% set ns.l = ns.l + [t[1]] %}
+            {% endfor %}
+            {{ ns.l if 'Muut' in ns.l else ns.l + ['Muut'] }}
+      - action: input_select.set_options
+        target: { entity_id: input_select.ostos_tuote }
+        data: { options: "{{ vaihtoehdot }}" }
+      - action: input_select.set_options
+        target: { entity_id: input_select.ostos_alaryhma }
+        data: { options: "{{ alaryhmat }}" }
+
+  # Tuotteen valinta: lisää ostoslistalle tai poistotilassa poista valikoimasta
+  - alias: Ostoslista - tuote valittu
+    mode: queued
+    trigger:
+      - platform: state
+        entity_id: input_select.ostos_tuote
+    condition:
+      - condition: template
+        value_template: "{{ ' · ' in trigger.to_state.state }}"
+    action:
+      - variables:
+          ryhma: "{{ states('input_select.ostos_ryhma') }}"
+          alaryhma: "{{ trigger.to_state.state.split(' · ')[0] }}"
+          tuote: "{{ trigger.to_state.state.split(' · ')[1:] | join(' · ') }}"
+      - if:
+          - condition: state
+            entity_id: input_boolean.ostos_poistotila
+            state: "on"
+        then:
+          - event: ostos_valikoima_muutos
+            event_data: { toiminto: poista, ryhma: "{{ ryhma }}", alaryhma: "{{ alaryhma }}", tuote: "{{ tuote }}" }
+        else:
+          - action: script.ostos_lisaa
+            continue_on_error: true
+            data:
+              tuote: "{{ tuote }}"
+              kuvaus: "{{ ryhma }} › {{ alaryhma }}"
+              maara: "{{ states('input_number.ostos_maara') | int(0) }}"
+      - action: input_select.select_option
+        target: { entity_id: input_select.ostos_tuote }
+        data: { option: "– valitse tuote –" }

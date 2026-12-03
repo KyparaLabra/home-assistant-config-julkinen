@@ -1,0 +1,228 @@
+# TELEVISIO JA ELISA VIIHDE -BOKSI (vaihdettu Agile TV -boksista 25.11.2026)
+# Tallenna: /config/packages/tv.yaml
+#
+# Laitteet:
+#   media_player.olohuone_lg_webos_tv_70nano756pa  LG-televisio (LG webOS TV -integraatio)
+#   remote.olohuone_elisa_viihde / media_player.olohuone_elisa_viihde
+#                                                  Elisa Viihde -boksi (Android TV Remote)
+#   media_player.elisa_viihde                       sama boksi Google Castin kautta: kertoo
+#                                                  kanavan ja ohjelman (media_artist, media_title)
+#
+# Toiminta:
+#   * Tabletin Koti-välilehdellä TV-kortti -> TV-ikkuna: virta, Elisa Viihde / YouTube /
+#     Netflix, kanavat, toisto, äänenvoimakkuus.
+#   * Valinnaiset automaatiot (oletuksena pois, kytketään TV-ikkunasta):
+#       - kun kaikki ovat lähteneet kotoa 10 min ajaksi, televisio ja boksi sammuvat
+#       - yösammutus valittuna kellonaikana (oletus 01.00), jos televisio on päällä
+#   * Katseluaika tänään ja 7 vrk (televisio päällä).
+#
+# Televisio käynnistetään boksin kautta: boksi herättää television HDMI-CEC:llä.
+
+input_boolean:
+  tv_sammuta_poissa:
+    name: Sammuta televisio, kun kaikki lähtevät
+    icon: mdi:television-off
+  tv_yosammutus:
+    name: Sammuta televisio yöllä
+    icon: mdi:weather-night
+  tv_alustettu:
+    name: TV-asetusten oletukset asetettu
+
+input_number:
+  # Nykyinen kanava (Home Assistantin oma muistiinpano kanava +/- -nappeja varten).
+  # Boksi ei kerro kanavan numeroa (Cast kertoo vain kanavan nimen), joten jos kanavaa vaihdetaan boksin omalla
+  # kaukosäätimellä, numero korjautuu, kun kanava valitaan kerran tabletilta.
+  tv_kanava:
+    name: TV-kanava
+    min: 1
+    max: 999
+    step: 1
+    mode: box
+    icon: mdi:numeric
+
+input_datetime:
+  tv_yosammutus_aika:
+    name: Television yösammutus klo
+    has_date: false
+    has_time: true
+
+sensor:
+  - platform: history_stats
+    name: TV katseluaika tanaan
+    unique_id: tv_katseluaika_tanaan
+    entity_id: media_player.olohuone_lg_webos_tv_70nano756pa
+    state: ["on", playing, paused, idle]
+    type: time
+    start: "{{ today_at() }}"
+    end: "{{ now() }}"
+  - platform: history_stats
+    name: TV katseluaika 7 vrk
+    unique_id: tv_katseluaika_7vrk
+    entity_id: media_player.olohuone_lg_webos_tv_70nano756pa
+    state: ["on", playing, paused, idle]
+    type: time
+    end: "{{ now() }}"
+    duration: { days: 7 }
+
+script:
+  # Television virta: päälle boksin kautta (HDMI-CEC herättää television), pois molemmat
+  tv_virta:
+    alias: Television virta
+    icon: mdi:power
+    mode: single
+    sequence:
+      - if:
+          # sammutettu LG voi näkyä "unavailable"-tilassa, ei "off"
+          - condition: template
+            value_template: "{{ states('media_player.olohuone_lg_webos_tv_70nano756pa') in ['off', 'unavailable', 'unknown', 'standby'] }}"
+        then:
+          - action: script.tv_elisa_paalle
+        else:
+          - action: media_player.turn_off
+            continue_on_error: true
+            target: { entity_id: media_player.olohuone_lg_webos_tv_70nano756pa }
+          - action: remote.turn_off
+            continue_on_error: true
+            target: { entity_id: remote.olohuone_elisa_viihde }
+
+  # Elisa Viihde päälle: boksi käynnistää Elisa Viihde -sovelluksen ja herättää television
+  # HDMI-CEC:llä. Sen jälkeen televisio pakotetaan boksin tuloon (HDMI 1, "Elisa Viihde"),
+  # koska CEC-herätyksessä LG voi avautua edelliseen sovellukseen tai tuloon.
+  tv_elisa_paalle:
+    alias: Elisa Viihde päälle
+    icon: mdi:television-classic
+    mode: single
+    sequence:
+      - action: remote.turn_on
+        target: { entity_id: remote.olohuone_elisa_viihde }
+        data:
+          activity: com.netgem.elisa.launcher
+      - wait_template: "{{ is_state('media_player.olohuone_lg_webos_tv_70nano756pa', 'on') }}"
+        timeout: "00:00:30"
+        continue_on_timeout: true
+      - delay: "00:00:03"
+      - action: media_player.select_source
+        continue_on_error: true
+        target: { entity_id: media_player.olohuone_lg_webos_tv_70nano756pa }
+        data:
+          source: Elisa Viihde
+
+  # Sovelluksen avaus boksilla (Android-paketin nimi), boksi käynnistyy tarvittaessa
+  tv_sovellus:
+    alias: Avaa sovellus TV-boksilla
+    icon: mdi:apps
+    mode: single
+    fields:
+      sovellus:
+        description: >
+          Sovelluksen syvälinkki (toimii varmimmin, esim. https://www.youtube.com tai
+          netflix://) tai Android-paketin nimi (esim. com.netgem.elisa.launcher).
+          Google Play -muutoksen takia paketin nimellä avaaminen ei toimi kaikilla sovelluksilla.
+        example: netflix://
+    sequence:
+      - action: remote.turn_on
+        target: { entity_id: remote.olohuone_elisa_viihde }
+        data:
+          activity: "{{ sovellus }}"
+
+  # Kaukosäätimen painike boksille (esim. CHANNEL_UP, MEDIA_PLAY_PAUSE, BACK, HOME)
+  tv_nappi:
+    alias: TV-boksin kaukosäädin
+    icon: mdi:remote
+    mode: queued
+    fields:
+      nappi:
+        description: Android TV -näppäimen nimi
+        example: CHANNEL_UP
+    sequence:
+      - action: remote.send_command
+        target: { entity_id: remote.olohuone_elisa_viihde }
+        data:
+          command: "{{ nappi }}"
+
+  # Kanavan valinta numerolla: moninumeroinen kanava lähetetään numero kerrallaan
+  # (toimi Agile TV:ssä, joka ei reagoinut kanavanäppäimiin).
+  tv_kanava:
+    alias: Valitse TV-kanava
+    icon: mdi:numeric
+    mode: restart
+    fields:
+      numero:
+        description: Kanavan numero
+        example: 2
+    sequence:
+      - action: remote.send_command
+        target: { entity_id: remote.olohuone_elisa_viihde }
+        data:
+          command: "{{ (numero | int(1) | string) | list }}"
+          delay_secs: 0.4
+      - action: input_number.set_value
+        target: { entity_id: input_number.tv_kanava }
+        data: { value: "{{ numero | int(1) }}" }
+
+  # Kanava + / -: seuraava tai edellinen numero muistiin merkitystä kanavasta
+  tv_kanava_vaihto:
+    alias: Seuraava tai edellinen TV-kanava
+    icon: mdi:swap-vertical
+    mode: queued
+    fields:
+      suunta:
+        description: 1 = seuraava, -1 = edellinen
+        example: 1
+    sequence:
+      - action: script.tv_kanava
+        data:
+          numero: "{{ [states('input_number.tv_kanava') | int(1) + (suunta | int(1)), 1] | max }}"
+
+automation:
+  - alias: TV - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.tv_alustettu
+        state: "off"
+    action:
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.tv_yosammutus_aika }
+        data: { time: "01:00:00" }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.tv_alustettu }
+
+  - alias: TV - sammuta kun kaikki lähtevät
+    mode: single
+    trigger:
+      - platform: numeric_state
+        entity_id: zone.home
+        below: 1
+        for: "00:10:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.tv_sammuta_poissa
+        state: "on"
+      - condition: not
+        conditions:
+          - condition: state
+            entity_id: media_player.olohuone_lg_webos_tv_70nano756pa
+            state: ["off", unavailable, unknown]
+    action:
+      - action: script.tv_virta
+
+  - alias: TV - yösammutus
+    mode: single
+    trigger:
+      - platform: time
+        at: input_datetime.tv_yosammutus_aika
+    condition:
+      - condition: state
+        entity_id: input_boolean.tv_yosammutus
+        state: "on"
+      - condition: not
+        conditions:
+          - condition: state
+            entity_id: media_player.olohuone_lg_webos_tv_70nano756pa
+            state: ["off", unavailable, unknown]
+    action:
+      - action: script.tv_virta

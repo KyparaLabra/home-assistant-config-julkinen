@@ -1,0 +1,163 @@
+# PÖRSSISÄHKÖN HINTA JA HINNAN OSAT (KypäräLabra)
+# Tallenna: /config/packages/porssisahko_kaavio.yaml
+#
+# Tekee anturin sensor.porssisahko_hinnat, jossa on tämän ja huomisen varttihinnat.
+# Kaavio (porssisahko_kortti.yaml) piirtää niistä pinotut pylväät: siirto, sähkövero,
+# ostohinta + marginaali ja ALV.
+#
+# VAIHDA TÄMÄ OMAKSESI:
+#   config_entry: "VAIHDA_TAHAN"  -> oman Nord Pool -integraatiosi tunnus (3 kohtaa alempana).
+#   Löytyy: Kehitystyökalut -> Toiminnot -> "Nord Pool: Get prices for date" -> valitse
+#   oma Nord Pool -merkintä -> vaihda YAML-tilaan: rivillä config_entry on tunnus.
+#
+# SYÖTÄ OMAT HINTASI (Asetukset -> Laitteet ja palvelut -> Apurit, tai suoraan kortista):
+#   Siirto, Sähkövero + huoltovarmuusmaksu ja Myyntimarginaali: c/kWh ILMAN ALV:ia
+#   sähkölaskusta tai sopimuksesta. ALV prosentteina (Suomessa 25,5).
+#
+# Vaatii: Home Assistantin oma Nord Pool -integraatio (alue FI) ja configuration.yaml:iin
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# Kokonaishinta = (pörssihinta + marginaali + siirto + vero) x (1 + ALV)
+
+input_number:
+  porssisahko_siirto:
+    name: Siirto (c/kWh, ilman ALV:ia)
+    min: 0
+    max: 20
+    step: 0.0001
+    mode: box
+    unit_of_measurement: c/kWh
+    icon: mdi:transmission-tower
+  porssisahko_vero:
+    name: Sähkövero + huoltovarmuusmaksu (c/kWh, ilman ALV:ia)
+    min: 0
+    max: 10
+    step: 0.0001
+    mode: box
+    unit_of_measurement: c/kWh
+    icon: mdi:bank
+  porssisahko_marginaali:
+    name: Myyntimarginaali (c/kWh, ilman ALV:ia)
+    min: 0
+    max: 10
+    step: 0.0001
+    mode: box
+    unit_of_measurement: c/kWh
+    icon: mdi:plus-circle-outline
+  porssisahko_alv:
+    name: ALV (%)
+    min: 0
+    max: 30
+    step: 0.1
+    mode: box
+    unit_of_measurement: "%"
+    icon: mdi:percent
+
+template:
+  # Nord Pool julkaisee hinnat CET-ajassa, joten Suomen vuorokausi alkaa Nord Poolin
+  # edellisenä päivänä klo 23. Siksi haetaan eilinen, tämä ja huominen päivä.
+  - triggers:
+      # Vartin välein: kaavion "nyt"-viiva siirtyy ja huomisen hinnat tulevat näkyviin
+      - trigger: time_pattern
+        minutes: "/15"
+        seconds: 20
+      - trigger: time
+        at: "00:00:15"
+      - trigger: homeassistant
+        event: start
+      # Kun muutat omaa hintaa, kaavio päivittyy heti
+      - trigger: state
+        entity_id:
+          - input_number.porssisahko_siirto
+          - input_number.porssisahko_vero
+          - input_number.porssisahko_marginaali
+          - input_number.porssisahko_alv
+    actions:
+      - variables:
+          r_eilen: {}
+          r_tanaan: {}
+          r_huomenna: {}
+      - action: nordpool.get_prices_for_date
+        continue_on_error: true
+        data:
+          config_entry: "VAIHDA_TAHAN"
+          date: "{{ (now() - timedelta(days=1)).date() }}"
+          areas: FI
+          currency: EUR
+        response_variable: r_eilen
+      - action: nordpool.get_prices_for_date
+        continue_on_error: true
+        data:
+          config_entry: "VAIHDA_TAHAN"
+          date: "{{ now().date() }}"
+          areas: FI
+          currency: EUR
+        response_variable: r_tanaan
+      - action: nordpool.get_prices_for_date
+        continue_on_error: true   # huomisen hinnat julkaistaan iltapäivällä
+        data:
+          config_entry: "VAIHDA_TAHAN"
+          date: "{{ (now() + timedelta(days=1)).date() }}"
+          areas: FI
+          currency: EUR
+        response_variable: r_huomenna
+      - variables:
+          kaikki: >
+            {{ (r_eilen or {}).get('FI', []) + (r_tanaan or {}).get('FI', [])
+               + (r_huomenna or {}).get('FI', []) }}
+    sensor:
+      - name: Pörssisähkö hinnat
+        unique_id: porssisahko_hinnat
+        icon: mdi:chart-bar-stacked
+        # Tila = viimeisin päivitys. Hinnat ovat attribuuteissa.
+        state: "{{ now().strftime('%H:%M') }}"
+        attributes:
+          # 96 varttia: pörssihinta + marginaali, c/kWh ilman ALV:ia.
+          # Indeksi 0 = klo 00.00–00.15 Suomen aikaa, 95 = 23.45–24.00.
+          tanaan: >
+            {% set marg = states('input_number.porssisahko_marginaali') | float(0) %}
+            {% set pv = now().date() %}
+            {% set ns = namespace(p=[]) %}
+            {% for r in kaikki %}
+              {% set s = r.start | as_datetime | as_local %}
+              {% set e = r.end | as_datetime | as_local %}
+              {% for j in range(((e - s).total_seconds() // 900) | int) %}
+                {% set t = s + timedelta(minutes=15 * j) %}
+                {% if t.date() == pv %}
+                  {% set ns.p = ns.p + [[t.hour * 4 + t.minute // 15, (r.price / 10 + marg) | round(3)]] %}
+                {% endif %}
+              {% endfor %}
+            {% endfor %}
+            {% set m = dict(ns.p) %}
+            {% set out = namespace(l=[]) %}
+            {% for i in range(96) %}{% set out.l = out.l + [m.get(i)] %}{% endfor %}
+            {{ out.l if out.l | select('number') | list | count > 0 else [] }}
+          # Huominen näytetään vasta, kun koko vuorokausi on julkaistu
+          huomenna: >
+            {% set marg = states('input_number.porssisahko_marginaali') | float(0) %}
+            {% set pv = (now() + timedelta(days=1)).date() %}
+            {% set ns = namespace(p=[]) %}
+            {% for r in kaikki %}
+              {% set s = r.start | as_datetime | as_local %}
+              {% set e = r.end | as_datetime | as_local %}
+              {% for j in range(((e - s).total_seconds() // 900) | int) %}
+                {% set t = s + timedelta(minutes=15 * j) %}
+                {% if t.date() == pv %}
+                  {% set ns.p = ns.p + [[t.hour * 4 + t.minute // 15, (r.price / 10 + marg) | round(3)]] %}
+                {% endif %}
+              {% endfor %}
+            {% endfor %}
+            {% set m = dict(ns.p) %}
+            {% set out = namespace(l=[]) %}
+            {% for i in range(96) %}{% set out.l = out.l + [m.get(i)] %}{% endfor %}
+            {{ out.l if out.l | select('number') | list | count >= 92 else [] }}
+          # Kiinteät osat kaaviota varten (c/kWh ilman ALV:ia ja ALV prosentteina)
+          siirto: "{{ states('input_number.porssisahko_siirto') | float(0) }}"
+          vero: "{{ states('input_number.porssisahko_vero') | float(0) }}"
+          alv: "{{ states('input_number.porssisahko_alv') | float(0) }}"
+          # Vuorokausien alut millisekunteina Suomen aikaa. Kaavio sijoittaa vartit näiden
+          # mukaan, joten tabletin tai selaimen aikavyöhyke ei siirrä pylväitä.
+          tanaan_alku: "{{ (today_at('00:00').timestamp() * 1000) | int }}"
+          huomenna_alku: "{{ ((today_at('00:00') + timedelta(days=1)).timestamp() * 1000) | int }}"
+          ylihuomenna_alku: "{{ ((today_at('00:00') + timedelta(days=2)).timestamp() * 1000) | int }}"

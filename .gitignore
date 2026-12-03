@@ -1,0 +1,46 @@
+# Home Assistantin /config-kansion .gitignore
+# Tallenna /config-kansioon nimellä .gitignore (alussa piste)
+
+# --- SALAISUUDET: älä koskaan versioi näitä ---
+secrets.yaml
+.storage/
+.cloud/
+.google.token
+*.pem
+*.key
+ip_bans.yaml
+known_devices.yaml
+.ssh/
+
+# --- Tietokannat ja lokit ---
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.log.*
+home-assistant.log*
+OZW_Log.txt
+
+# --- HA:n omat ajonaikaiset tiedostot ---
+.HA_VERSION
+.uuid
+.ha_run.lock
+.storage.lock
+.cache/
+tts/
+backups/
+deps/
+__pycache__/
+*.pyc
+
+# --- HACS asentaa nämä itse uudelleen ---
+custom_components/hacs/
+www/community/
+
+# --- Muuta ---
+.DS_Store
+.vscode/
+.idea/
+
+# --- Markkinapaikasta (HACS) asennetut integraatiot: Markkinapaikka päivittää ne ---
+custom_components/dreame_vacuum/

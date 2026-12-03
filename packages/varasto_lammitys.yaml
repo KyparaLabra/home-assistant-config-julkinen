@@ -1,0 +1,727 @@
+# VARASTON PATTERI PÖRSSISÄHKÖN MUKAAN (Shelly + Ikean lämpö- ja kosteusmittari)
+# Tallenna: /config/packages/varasto_lammitys.yaml
+#
+# Idea: varasto on lämpövarasto. Halvoilla varteilla patteri lämmittää varaston ylärajaan,
+# kalliilla varteilla lämpö saa laskea minimiin. Montako halpaa varttia tarvitaan, opitaan.
+#
+# 1. OPITTU TARVE (tuntia lämmitystä vuorokaudessa) neljässä pakkasluokassa:
+#      +5, -5, -15 ja -25 °C (input_number.varasto_tarve_*). Välissä tarve lasketaan
+#      suoraviivaisesti, +5 °C:n yläpuolella tarve pienenee nollaan +15 °C:seen mennessä.
+#    Oppiminen joka yö klo 0.05: eilinen todellinen lämmitysaika verrataan eilisen
+#    ulkolämmön (24 h keskiarvo, NIBEn ulkoanturi) arvioon, ja kahta lähintä luokkaa
+#    korjataan 30 % erotuksesta (sama tapa kuin Teslan esilämmityksessä).
+#    Oppiminen ohitetaan, jos ohjaus ei ollut päällä koko vuorokautta, mittari ei vastaa
+#    tai varaston lämpö muuttui vuorokaudessa yli 3 °C (silloin lämmitysaika ei kerro tarvetta).
+#    Opitut arvot ovat input_number-apureita, joten ne säilyvät uudelleenkäynnistyksen yli
+#    ja niitä voi korjata käsin.
+#
+# 2. HALVAT VARTIT (sensor.varasto_lammityssuunnitelma, vartin välein):
+#      tarve = opittu tarve ulkolämmöllä x (1 + varmuusvara, oletus 25 %)
+#    Seuraavista 24 tunnista (tai niin pitkältä kuin hintoja on) valitaan tarvetta vastaava
+#    määrä halvimpia vartteja. Vartti on halpa, jos sen hinta on enintään valitun joukon
+#    kalleimman vartin hinta. Hinnat: sensor.tabletti_sahkon_hinnat (kokonaishinta).
+#
+# 3. OHJAUS (binary_sensor.varasto_pitaisi_lammittaa, input_boolean.varasto_lammitysohjaus)
+#      * kylmin pää alle minimin (oletus 14 °C): lämmitetään aina, hinnasta riippumatta. Varaston seinät
+#        ovat lämpöeristetyt ja höyrysululliset, joten varasto pidetään lämpimänä (2.12.2026).
+#      * halpa vartti: lämmitetään, kunnes päiden keskiarvo on ylärajassa (oletus 17 °C), uudelleen kun lämpö on
+#        laskenut 0,5 °C ylärajan alle
+#      * muulloin ei lämmitetä (paitsi minimin ylitys 0,5 °C:lla jatkuu ennen sammutusta)
+#      * kosteampi pää yli rajan (oletus 60 %): minimiä nostetaan 3 °C. Lämpimämmässä ilmassa
+#        suhteellinen kosteus laskee, mikä suojaa varastoa homeelta.
+#      * hintoja ei ole: minimiä nostetaan 2 °C ja lämmitetään minimin mukaan
+#      * mittari ei vastaa: lämmitetään halvoilla varteilla, ja patteri ei ole pois yli
+#        "pisin tauko" -ajan (oletus 3 h) putkeen
+#    Kun ohjaus kytketään pois, patteri kytketään päälle: patterin oma termostaatti hoitaa
+#    silloin lämmön kuten ennen. Patterin oman termostaatin pitää olla ylärajaa korkeammalla.
+#
+# 4. HÄLYTYKSET (notify.tomi): varasto alle minimin -2 °C 30 min, kosteus yli rajan +10 %
+#    (oletuksena 70 %) 2 h. Kosteus yli 70-80 % pitkään = homeen ja ruosteen riski.
+#    Nopea jäähtyminen: kylmin kohta laskee yli 3 °C tunnissa (15 min jakson perusteella)
+#    10 min ajan: "ovi jäänyt auki?".
+#    Shelly tai mittari ilman yhteyttä 30 min: tärkeät laitteet (laitteiden_yhteys.yaml),
+#    joten tunnukset vaihdetaan asennuksen jälkeen myös sinne. Molemmat vain kerran, kunnes tilanne on palannut normaaliksi.
+#
+# 5. SEURANTA (sensor.varasto_lammitys_tanaan, minuutin välein): kWh ja € tänään, eilen,
+#    kuluva ja edellinen kuukausi sekä
+#    vertailu "tasainen" = sama energia päivän keskihinnalla. Säästö = tasainen - toteutunut.
+#    Teho Shellyn tehomittauksesta, jos se on käytössä, muuten input_number.varasto_patterin_teho.
+#
+# LAITTEET: Shelly ja Ikean mittarit eivät olleet vielä Home Assistantissa 2.12.2026. Alla olevat
+# tunnukset ovat oletuksia nimillä "Varasto patteri" (Shelly) sekä "Lämpömittari patteri" ja
+# "Lämpömittari perä" alueella Varasto. Kun laitteet on lisätty, tarkista oikeat tunnukset ja
+# vaihda ne näihin kohtiin:
+#   switch.varasto_patteri                         Shellyn rele (ohjausautomaatio, binary_sensor)
+#   sensor.varasto_patteri_teho                    Shellyn teho W (vain PM-malleissa)
+#   sensor.varasto_lampomittari_patteri_lampotila / _kosteus   mittari patterin päässä
+#   sensor.varasto_lampomittari_pera_lampotila / _kosteus      mittari varaston perällä
+# Mittareiden tunnukset ovat vain välisensoreissa (template: "Välisensorit"). Muu paketti käyttää
+# yhdistelmiä sensor.varasto_lampotila (keskiarvo), sensor.varasto_lampotila_kylmin ja
+# sensor.varasto_kosteus (kosteampi pää).
+
+input_boolean:
+  varasto_lammitysohjaus:
+    name: Ohjaa varaston patteria
+    icon: mdi:radiator
+  # Merkki, että lähtöarvot on asetettu kerran (ks. automaatio "Varasto - lähtöarvot").
+  # Lähtöarvoissa ei käytetä initial:-riviä, koska se palauttaisi opitut arvot joka
+  # uudelleenkäynnistyksessä (sama virhe korjattiin tesla_esilammitys.yaml:sta 4.11.2026).
+  varasto_lahtoarvot_asetettu:
+    name: Varaston lähtöarvot asetettu
+    icon: mdi:check-decagram-outline
+
+input_number:
+  varasto_minimilampo:
+    name: Varasto minimilämpö
+    min: 2
+    max: 20
+    step: 0.5
+    unit_of_measurement: "°C"
+    icon: mdi:snowflake-thermometer
+  varasto_ylaraja:
+    name: Varasto yläraja (halvalla)
+    min: 5
+    max: 25
+    step: 0.5
+    unit_of_measurement: "°C"
+    icon: mdi:thermometer-chevron-up
+  varasto_kosteusraja:
+    name: Varasto kosteusraja
+    min: 50
+    max: 90
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:water-percent-alert
+  varasto_varmuusvara:
+    name: Varasto varmuusvara
+    min: 0
+    max: 100
+    step: 5
+    unit_of_measurement: "%"
+    icon: mdi:shield-plus-outline
+  varasto_pisin_tauko:
+    name: Varasto pisin tauko ilman mittaria
+    min: 1
+    max: 8
+    step: 0.5
+    unit_of_measurement: h
+    icon: mdi:timer-sand
+  varasto_patterin_teho:
+    name: Varaston patterin teho
+    min: 0.2
+    max: 5
+    step: 0.1
+    unit_of_measurement: kW
+    icon: mdi:flash
+  # Opitut tarpeet (h/vrk). Lähtöarvot ovat arvauksia 1 kW:n patterille ja 14 °C:n varastolle,
+  # oppiminen korjaa.
+  varasto_tarve_plus5:
+    name: Varasto tarve +5 °C
+    min: 0
+    max: 24
+    step: 0.1
+    unit_of_measurement: h
+    icon: mdi:school-outline
+  varasto_tarve_miinus5:
+    name: Varasto tarve -5 °C
+    min: 0
+    max: 24
+    step: 0.1
+    unit_of_measurement: h
+    icon: mdi:school-outline
+  varasto_tarve_miinus15:
+    name: Varasto tarve -15 °C
+    min: 0
+    max: 24
+    step: 0.1
+    unit_of_measurement: h
+    icon: mdi:school-outline
+  varasto_tarve_miinus25:
+    name: Varasto tarve -25 °C
+    min: 0
+    max: 24
+    step: 0.1
+    unit_of_measurement: h
+    icon: mdi:school-outline
+  # Varaston lämpö edellisen oppimisen hetkellä (vuorokauden lämpömuutoksen tarkistukseen)
+  varasto_lampo_vrk_alku:
+    name: Varasto lämpö vuorokauden alussa
+    min: -40
+    max: 40
+    step: 0.1
+    unit_of_measurement: "°C"
+    icon: mdi:thermometer
+
+input_text:
+  # Viimeisin oppimiskerta tekstinä (näkyy tabletissa)
+  varasto_oppiminen:
+    name: Varaston oppiminen
+    max: 255
+    icon: mdi:school-outline
+
+sensor:
+  # Lämmitysaika eilen (oppimista varten) ja tänään. Lähteenä binary_sensor, joka on päällä,
+  # kun rele on päällä JA patteri ottaa tehoa (jos Shellyssä on tehomittaus). Näin patterin
+  # oman termostaatin katkaisu ei näy lämmityksenä.
+  # Kylmimmän kohdan muutosnopeus °C/h (15 min liukuva jakso): ovihälytystä varten
+  - platform: derivative
+    name: Varasto lampomuutos
+    unique_id: varasto_lampomuutos
+    source: sensor.varasto_lampotila_kylmin
+    unit_time: h
+    time_window: "00:15:00"
+    round: 1
+  - platform: history_stats
+    name: Varasto patteri lammitti eilen
+    unique_id: varasto_patteri_lammitti_eilen
+    entity_id: binary_sensor.varasto_patteri_lammittaa
+    state: "on"
+    type: time
+    start: "{{ today_at() - timedelta(days=1) }}"
+    end: "{{ today_at() }}"
+  - platform: history_stats
+    name: Varasto patteri lammitti tanaan
+    unique_id: varasto_patteri_lammitti_tanaan
+    entity_id: binary_sensor.varasto_patteri_lammittaa
+    state: "on"
+    type: time
+    start: "{{ today_at() }}"
+    end: "{{ now() }}"
+  # Oliko ohjaus päällä koko eilisen vuorokauden (oppimisen ehto)
+  - platform: history_stats
+    name: Varasto ohjaus paalla eilen
+    unique_id: varasto_ohjaus_paalla_eilen
+    entity_id: input_boolean.varasto_lammitysohjaus
+    state: "on"
+    type: time
+    start: "{{ today_at() - timedelta(days=1) }}"
+    end: "{{ today_at() }}"
+
+template:
+  # ---- Välisensorit: VAIN näiden neljän anturin tunnukset vaihdetaan, kun mittarit on lisätty ----
+  # Varasto on pitkulainen ja patteri on toisessa päässä, joten mittareita on kaksi:
+  # patterin päässä ja perällä. Kumpikin voi puuttua; paketti toimii yhdelläkin.
+  - sensor:
+      - name: Varasto patteripaa lampotila
+        unique_id: varasto_patteripaa_lampotila
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        state: "{{ states('sensor.varasto_lampomittari_patteri_lampotila') }}"
+        availability: "{{ states('sensor.varasto_lampomittari_patteri_lampotila') | is_number }}"
+      - name: Varasto patteripaa kosteus
+        unique_id: varasto_patteripaa_kosteus
+        unit_of_measurement: "%"
+        device_class: humidity
+        state_class: measurement
+        state: "{{ states('sensor.varasto_lampomittari_patteri_kosteus') }}"
+        availability: "{{ states('sensor.varasto_lampomittari_patteri_kosteus') | is_number }}"
+      - name: Varasto perapaa lampotila
+        unique_id: varasto_perapaa_lampotila
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        state: "{{ states('sensor.varasto_lampomittari_pera_lampotila') }}"
+        availability: "{{ states('sensor.varasto_lampomittari_pera_lampotila') | is_number }}"
+      - name: Varasto perapaa kosteus
+        unique_id: varasto_perapaa_kosteus
+        unit_of_measurement: "%"
+        device_class: humidity
+        state_class: measurement
+        state: "{{ states('sensor.varasto_lampomittari_pera_kosteus') }}"
+        availability: "{{ states('sensor.varasto_lampomittari_pera_kosteus') | is_number }}"
+
+      # Yhdistelmät, joita muu paketti käyttää:
+      #   varasto_lampotila         keskiarvo (yläraja, oppiminen, näyttö)
+      #   varasto_lampotila_kylmin  kylmempi pää (minimi ja pakkashälytys)
+      #   varasto_kosteus           kosteampi pää (kosteusraja ja hälytys)
+      - name: Varasto lampotila
+        unique_id: varasto_lampotila
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        state: >
+          {% set l = [states('sensor.varasto_patteripaa_lampotila'), states('sensor.varasto_perapaa_lampotila')]
+                     | select('is_number') | map('float') | list %}
+          {{ (l | sum / l | count) | round(2) }}
+        availability: >
+          {{ [states('sensor.varasto_patteripaa_lampotila'), states('sensor.varasto_perapaa_lampotila')]
+             | select('is_number') | list | count > 0 }}
+        attributes:
+          # Lämpöero päiden välillä (perä - patterin pää). Jatkuvasti yli 3-4 °C: kiertoilma auttaisi.
+          ero: >
+            {% set a = states('sensor.varasto_patteripaa_lampotila') | float(none) %}
+            {% set b = states('sensor.varasto_perapaa_lampotila') | float(none) %}
+            {{ (b - a) | round(1) if a is not none and b is not none else none }}
+      - name: Varasto lampotila kylmin
+        unique_id: varasto_lampotila_kylmin
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        state: >
+          {{ [states('sensor.varasto_patteripaa_lampotila'), states('sensor.varasto_perapaa_lampotila')]
+             | select('is_number') | map('float') | min }}
+        availability: >
+          {{ [states('sensor.varasto_patteripaa_lampotila'), states('sensor.varasto_perapaa_lampotila')]
+             | select('is_number') | list | count > 0 }}
+      - name: Varasto kosteus
+        unique_id: varasto_kosteus
+        unit_of_measurement: "%"
+        device_class: humidity
+        state_class: measurement
+        state: >
+          {{ [states('sensor.varasto_patteripaa_kosteus'), states('sensor.varasto_perapaa_kosteus')]
+             | select('is_number') | map('float') | max }}
+        availability: >
+          {{ [states('sensor.varasto_patteripaa_kosteus'), states('sensor.varasto_perapaa_kosteus')]
+             | select('is_number') | list | count > 0 }}
+
+      # Opittu lämmitystarve nykyisellä ulkolämmöllä (h/vrk, ilman varmuusvaraa)
+      - name: Varasto lammitystarve
+        unique_id: varasto_lammitystarve
+        unit_of_measurement: h
+        icon: mdi:school-outline
+        state: >
+          {% set u = states('sensor.f470_r_3x400v_outdoor_temperature') | float(none) %}
+          {% set u = u if u is not none else states('sensor.ulkolampo_keskiarvo_24h') | float(0) %}
+          {% set y = [states('input_number.varasto_tarve_plus5') | float(0),
+                      states('input_number.varasto_tarve_miinus5') | float(0),
+                      states('input_number.varasto_tarve_miinus15') | float(0),
+                      states('input_number.varasto_tarve_miinus25') | float(0)] %}
+          {% if u >= 5 %}
+            {% set t = y[0] * ([15 - u, 0] | max) / 10 %}
+          {% elif u <= -25 %}
+            {% set t = y[3] %}
+          {% else %}
+            {% set i = ((5 - u) // 10) | int %}
+            {% set w = (5 - 10 * i - u) / 10 %}
+            {% set t = y[i] * (1 - w) + y[i + 1] * w %}
+          {% endif %}
+          {{ t | round(2) }}
+        attributes:
+          ulkolampo: >
+            {% set u = states('sensor.f470_r_3x400v_outdoor_temperature') | float(none) %}
+            {{ u if u is not none else states('sensor.ulkolampo_keskiarvo_24h') | float(none) }}
+
+      # Lämmityksen nykyinen päätös tekstinä. Alkaa "Lämmittää" tai "Ei lämmitä".
+      - name: Varasto lammitys syy
+        unique_id: varasto_lammitys_syy
+        icon: mdi:radiator
+        state: >
+          {% macro c(x) %}{{ (x | round(1)) | string | replace('.', ',') }}{% endmacro %}
+          {% set t = states('sensor.varasto_lampotila') | float(none) %}
+          {% set tk = states('sensor.varasto_lampotila_kylmin') | float(none) %}
+          {% set rh = states('sensor.varasto_kosteus') | float(none) %}
+          {% set suun = states('sensor.varasto_lammityssuunnitelma') %}
+          {% set halpa = suun == 'halpa' %}
+          {% set ei_hintoja = suun not in ['halpa', 'kallis', 'ei_tarvetta'] %}
+          {% set kostea = rh is not none and rh > states('input_number.varasto_kosteusraja') | float(60) %}
+          {% set mini = states('input_number.varasto_minimilampo') | float(14)
+                        + (3 if kostea else 0) + (2 if ei_hintoja else 0) %}
+          {% set yla = [states('input_number.varasto_ylaraja') | float(17), mini + 1] | max %}
+          {% set s = states.switch.varasto_patteri %}
+          {% set paalla = s is not none and s.state == 'on' %}
+          {% set kesto_h = (now() - s.last_changed).total_seconds() / 3600 if s is not none else 0 %}
+          {% set lisa = (' (kosteus ' ~ rh | round(0) | int ~ ' %, minimi +3 °C)') if kostea else '' %}
+          {% if t is none %}
+            {% if ei_hintoja %}Lämmittää: ei mittaria eikä hintoja, patterin oma termostaatti
+            {% elif halpa %}Lämmittää: halpa vartti (ei mittaria)
+            {% elif not paalla and kesto_h >= states('input_number.varasto_pisin_tauko') | float(3) %}Lämmittää: tauko venyi yli {{ c(states('input_number.varasto_pisin_tauko') | float(3)) }} h (ei mittaria)
+            {% elif paalla and kesto_h < 0.5 %}Lämmittää: vähintään 30 min jakso (ei mittaria)
+            {% else %}Ei lämmitä: kallis vartti (ei mittaria)
+            {% endif %}
+          {% elif tk < mini %}Lämmittää: kylmin kohta {{ c(tk) }} °C on alle minimin {{ c(mini) }} °C{{ lisa }}
+          {% elif halpa and t < yla - (0 if paalla else 0.5) %}Lämmittää: halpa vartti, {{ c(t) }} → {{ c(yla) }} °C{{ lisa }}
+          {% elif halpa %}Ei lämmitä: halpa vartti, mutta {{ c(t) }} °C on jo ylärajassa
+          {% elif paalla and tk < mini + 0.5 %}Lämmittää: minimi {{ c(mini) }} °C + 0,5 °C ensin{{ lisa }}
+          {% else %}Ei lämmitä: {{ 'ei tarvetta tänään' if suun == 'ei_tarvetta' else 'kallis vartti' }}, kylmin kohta {{ c(tk) }} °C riittää (minimi {{ c(mini) }} °C){{ lisa }}
+          {% endif %}
+
+  - binary_sensor:
+      - name: Varasto pitaisi lammittaa
+        unique_id: varasto_pitaisi_lammittaa
+        icon: mdi:radiator
+        state: "{{ states('sensor.varasto_lammitys_syy').startswith('Lämmittää') }}"
+      # Lämmittääkö patteri oikeasti: rele päällä ja (tehomittaus puuttuu tai teho yli 20 W)
+      - name: Varasto patteri lammittaa
+        unique_id: varasto_patteri_lammittaa
+        icon: mdi:radiator
+        state: >
+          {% set p = states('sensor.varasto_patteri_teho') | float(none) %}
+          {{ is_state('switch.varasto_patteri', 'on') and (p is none or p > 20) }}
+
+  # ---- Halvat vartit seuraavalle 24 tunnille ----
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+        seconds: 5
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id:
+          - sensor.varasto_lammitystarve
+          - input_number.varasto_varmuusvara
+    actions:
+      - variables:
+          s: >
+            {% set h = 'sensor.tabletti_sahkon_hinnat' %}
+            {% set a = state_attr(h, 'tanaan') or [] %}
+            {% set b = state_attr(h, 'huomenna') or [] %}
+            {% set n = now() %}
+            {% set i0 = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(l=[], p=[]) %}
+            {% for i in range(i0, 96) %}
+              {% if a[i] is defined and a[i] is number %}
+                {% set ns.l = ns.l + [[i - i0, a[i]]] %}{% set ns.p = ns.p + [a[i]] %}
+              {% endif %}
+            {% endfor %}
+            {% for i in range(0, i0) %}
+              {% if b[i] is defined and b[i] is number %}
+                {% set ns.l = ns.l + [[96 - i0 + i, b[i]]] %}{% set ns.p = ns.p + [b[i]] %}
+              {% endif %}
+            {% endfor %}
+            {% set k = ns.l | count %}
+            {% set tarve = states('sensor.varasto_lammitystarve') | float(0)
+                           * (1 + states('input_number.varasto_varmuusvara') | float(25) / 100) %}
+            {% set nq = [(tarve * 4 * k / 96) | round(0, 'ceil') | int, k] | min %}
+            {% if k == 0 %}
+              {{ {'tila': 'ei_hintoja', 'tarve_h': tarve | round(1), 'vartit': 0, 'ikkuna_h': 0,
+                  'raja': none, 'hinta_nyt': none, 'jaksot': ''} }}
+            {% else %}
+              {% set raja = (ns.p | sort)[nq - 1] if nq > 0 else -1000 %}
+              {% set nyt = ns.l[0][1] if ns.l[0][0] == 0 else none %}
+              {# Halvat jaksot kellonaikoina, esim. "02.00–05.15, 13.00–14.00" #}
+              {% set alku = n.replace(minute=(n.minute // 15) * 15, second=0, microsecond=0) %}
+              {% set j = namespace(t=[], a=none, e=none) %}
+              {% for q in ns.l %}
+                {% set ta = alku + timedelta(minutes=15 * q[0]) %}
+                {% if nq > 0 and q[1] <= raja %}
+                  {% if j.a is none or j.e != ta %}
+                    {% if j.a is not none %}{% set j.t = j.t + [j.a.strftime('%H.%M') ~ '–' ~ j.e.strftime('%H.%M')] %}{% endif %}
+                    {% set j.a = ta %}
+                  {% endif %}
+                  {% set j.e = ta + timedelta(minutes=15) %}
+                {% endif %}
+              {% endfor %}
+              {% if j.a is not none %}{% set j.t = j.t + [j.a.strftime('%H.%M') ~ '–' ~ j.e.strftime('%H.%M')] %}{% endif %}
+              {% set tila = 'ei_tarvetta' if nq == 0 else ('halpa' if nyt is not none and nyt <= raja else 'kallis') %}
+              {{ {'tila': tila, 'tarve_h': tarve | round(1), 'vartit': nq, 'ikkuna_h': (k / 4) | round(1),
+                  'raja': raja if nq > 0 else none, 'hinta_nyt': nyt, 'jaksot': j.t | join(', ')} }}
+            {% endif %}
+    sensor:
+      - name: Varasto lammityssuunnitelma
+        unique_id: varasto_lammityssuunnitelma
+        icon: mdi:calendar-clock
+        state: "{{ s.tila }}"
+        attributes:
+          tarve_h: "{{ s.tarve_h }}"
+          vartit: "{{ s.vartit }}"
+          ikkuna_h: "{{ s.ikkuna_h }}"
+          raja: "{{ s.raja }}"
+          hinta_nyt: "{{ s.hinta_nyt }}"
+          jaksot: "{{ s.jaksot }}"
+
+  # ---- Kustannusseuranta: kWh ja € tänään ja eilen (minuutin välein) ----
+  # Ei käynnistystriggeriä: anturi palauttaa käynnistyksessä edellisen tilansa ja attribuuttinsa
+  # (sama tapa kuin hulda_paino.yaml, korjaus 23.11.2026).
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    actions:
+      - variables:
+          d: >
+            {% set e = 'sensor.varasto_lammitys_tanaan' %}
+            {% set paiva = now().strftime('%Y-%m-%d') %}
+            {% set vanha_paiva = state_attr(e, 'paiva') or paiva %}
+            {% set kwh = state_attr(e, 'kwh') | float(0) %}
+            {% set eur = state_attr(e, 'eur') | float(0) %}
+            {% set hsum = state_attr(e, 'hsum') | float(0) %}
+            {% set mins = state_attr(e, 'min') | int(0) %}
+            {% set eilen = state_attr(e, 'eilen') %}
+            {% set kk = now().strftime('%Y-%m') %}
+            {% set ku = state_attr(e, 'kuukausi') %}
+            {% set ku = ku if ku is mapping else {'kk': vanha_paiva[:7], 'kwh': 0, 'eur': 0, 'tasainen_eur': 0} %}
+            {% set ed_kk = state_attr(e, 'edellinen_kuukausi') %}
+            {% if vanha_paiva != paiva %}
+              {% set eilen = {'kwh': kwh | round(3), 'eur': eur | round(3),
+                              'tasainen_eur': (kwh * hsum / mins / 100) | round(3) if mins > 0 else 0} %}
+              {% set kwh, eur, hsum, mins = 0, 0, 0, 0 %}
+              {# Päättynyt päivä lisätään kuukauteen; kuukausi vaihtuu päivän vaihtuessa #}
+              {% set ku = {'kk': ku.kk, 'kwh': (ku.kwh | float(0) + eilen.kwh) | round(3),
+                           'eur': (ku.eur | float(0) + eilen.eur) | round(3),
+                           'tasainen_eur': (ku.tasainen_eur | float(0) + eilen.tasainen_eur) | round(3)} %}
+              {% if ku.kk != kk %}
+                {% set ed_kk = ku %}
+                {% set ku = {'kk': kk, 'kwh': 0, 'eur': 0, 'tasainen_eur': 0} %}
+              {% endif %}
+            {% endif %}
+            {% set hinta = states('sensor.sahkon_kokonaishinta') | float(none) %}
+            {% set p = states('sensor.varasto_patteri_teho') | float(none) %}
+            {% set kw = ((p / 1000) if p is not none else states('input_number.varasto_patterin_teho') | float(1))
+                        if is_state('binary_sensor.varasto_patteri_lammittaa', 'on') else 0 %}
+            {% if hinta is not none %}
+              {% set kwh = kwh + kw / 60 %}
+              {% set eur = eur + kw / 60 * hinta / 100 %}
+              {% set hsum = hsum + hinta %}
+              {% set mins = mins + 1 %}
+            {% endif %}
+            {{ {'paiva': paiva, 'kwh': kwh | round(4), 'eur': eur | round(4), 'hsum': hsum | round(2),
+                'min': mins, 'tasainen_eur': (kwh * hsum / mins / 100) | round(4) if mins > 0 else 0,
+                'eilen': eilen, 'kuukausi': ku, 'edellinen_kuukausi': ed_kk} }}
+    sensor:
+      - name: Varasto lammitys tanaan
+        unique_id: varasto_lammitys_tanaan
+        icon: mdi:radiator
+        unit_of_measurement: kWh
+        state: "{{ d.kwh | round(2) }}"
+        attributes:
+          paiva: "{{ d.paiva }}"
+          kwh: "{{ d.kwh }}"
+          eur: "{{ d.eur }}"
+          hsum: "{{ d.hsum }}"
+          min: "{{ d.min }}"
+          tasainen_eur: "{{ d.tasainen_eur }}"
+          eilen: "{{ d.eilen }}"
+          # Kuluva kuukausi ilman tätä päivää (päivät lisätään keskiyöllä) ja edellinen kuukausi
+          kuukausi: "{{ d.kuukausi }}"
+          edellinen_kuukausi: "{{ d.edellinen_kuukausi }}"
+
+automation:
+  # Lähtöarvot kerran (ei initial:-riviä, ks. input_boolean.varasto_lahtoarvot_asetettu)
+  - id: varasto_lahtoarvot
+    alias: Varasto - lähtöarvot
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: automation_reloaded
+    conditions:
+      - condition: state
+        entity_id: input_boolean.varasto_lahtoarvot_asetettu
+        state: "off"
+    actions:
+      - action: input_number.set_value
+        target: { entity_id: input_number.varasto_minimilampo }
+        data: { value: 14 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.varasto_ylaraja }
+        data: { value: 17 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.varasto_kosteusraja }
+        data: { value: 60 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.varasto_varmuusvara }
+        data: { value: 25 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.varasto_pisin_tauko }
+        data: { value: 3 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.varasto_patterin_teho }
+        data: { value: 1 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.varasto_tarve_plus5 }
+        data: { value: 5 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.varasto_tarve_miinus5 }
+        data: { value: 9 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.varasto_tarve_miinus15 }
+        data: { value: 13 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.varasto_tarve_miinus25 }
+        data: { value: 17 }
+      - action: input_text.set_value
+        target: { entity_id: input_text.varasto_oppiminen }
+        data: { value: "Ei vielä opittu: lähtöarvot 5 / 9 / 13 / 17 h (+5 / -5 / -15 / -25 °C)" }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.varasto_lahtoarvot_asetettu }
+
+  # Ohjaus: rele seuraa päätöstä, kun ohjaus on päällä
+  - id: varasto_patterin_ohjaus
+    alias: Varasto - patterin ohjaus
+    mode: queued
+    max: 3
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.varasto_pitaisi_lammittaa
+        to: ["on", "off"]
+      - trigger: state
+        entity_id: input_boolean.varasto_lammitysohjaus
+        to: "on"
+      - trigger: state
+        entity_id: switch.varasto_patteri
+        from: unavailable
+      - trigger: time_pattern
+        minutes: "/5"
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.varasto_lammitysohjaus
+        state: "on"
+      - condition: template
+        value_template: "{{ states('switch.varasto_patteri') in ['on', 'off'] }}"
+      - condition: template
+        value_template: >
+          {{ (is_state('binary_sensor.varasto_pitaisi_lammittaa', 'on'))
+             != is_state('switch.varasto_patteri', 'on') }}
+    actions:
+      - action: "switch.turn_{{ 'on' if is_state('binary_sensor.varasto_pitaisi_lammittaa', 'on') else 'off' }}"
+        target: { entity_id: switch.varasto_patteri }
+
+  # Ohjaus pois: patteri päälle, jolloin sen oma termostaatti hoitaa lämmön kuten ennen
+  - id: varasto_ohjaus_pois
+    alias: Varasto - ohjaus pois, patteri omalle termostaatille
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.varasto_lammitysohjaus
+        from: "on"
+        to: "off"
+    actions:
+      - action: switch.turn_on
+        target: { entity_id: switch.varasto_patteri }
+
+  # Oppiminen joka yö: eilinen lämmitysaika vs arvio eilisellä ulkolämmöllä
+  - id: varasto_oppiminen
+    alias: Varasto - lämmitystarpeen oppiminen
+    mode: single
+    triggers:
+      - trigger: time
+        at: "00:05:00"
+    variables:
+      h: "{{ states('sensor.varasto_patteri_lammitti_eilen') | float(-1) }}"
+      u: "{{ states('sensor.ulkolampo_keskiarvo_24h') | float(none) }}"
+      t: "{{ states('sensor.varasto_lampotila') | float(none) }}"
+      t0: "{{ states('input_number.varasto_lampo_vrk_alku') | float(none) }}"
+      koko_vrk: "{{ states('sensor.varasto_ohjaus_paalla_eilen') | float(0) >= 23.9 }}"
+      y: >
+        {{ [states('input_number.varasto_tarve_plus5') | float(0),
+            states('input_number.varasto_tarve_miinus5') | float(0),
+            states('input_number.varasto_tarve_miinus15') | float(0),
+            states('input_number.varasto_tarve_miinus25') | float(0)] }}
+      syy_ohitus: >
+        {% if not koko_vrk %}ohjaus ei ollut päällä koko vuorokautta
+        {% elif h < 0 %}lämmitysaikaa ei saatu
+        {% elif u is none %}ulkolämpöä ei saatu
+        {% elif t is none %}varaston mittari ei vastaa
+        {% elif t0 is none or (t - t0) | abs > 3 %}varaston lämpö muuttui yli 3 °C ({{ t0 }} → {{ t }} °C)
+        {% endif %}
+      uusi: >
+        {% set a = 0.3 %}
+        {% set y = y | list %}
+        {% if u is none or h < 0 %}
+          {% set y = y %}
+        {% elif u >= 5 %}
+          {% set k = ([15 - u, 0] | max) / 10 %}
+          {% if k >= 0.2 %}{% set y = [y[0] + a * (h / k - y[0]), y[1], y[2], y[3]] %}{% endif %}
+        {% elif u <= -25 %}
+          {% set y = [y[0], y[1], y[2], y[3] + a * (h - y[3])] %}
+        {% else %}
+          {% set i = ((5 - u) // 10) | int %}
+          {% set w = (5 - 10 * i - u) / 10 %}
+          {% set e = h - (y[i] * (1 - w) + y[i + 1] * w) %}
+          {% set ns = namespace(l=[]) %}
+          {% for jj in range(4) %}
+            {% set ns.l = ns.l + [y[jj] + (a * (1 - w) * e if jj == i else (a * w * e if jj == i + 1 else 0))] %}
+          {% endfor %}
+          {% set y = ns.l %}
+        {% endif %}
+        {% set ns2 = namespace(l=[]) %}
+        {% for v in y %}{% set ns2.l = ns2.l + [([[v, 0] | max, 24] | min) | round(2)] %}{% endfor %}
+        {{ ns2.l }}
+    actions:
+      - if:
+          - condition: template
+            value_template: "{{ syy_ohitus | trim == '' }}"
+        then:
+          - action: input_number.set_value
+            target: { entity_id: input_number.varasto_tarve_plus5 }
+            data: { value: "{{ uusi[0] }}" }
+          - action: input_number.set_value
+            target: { entity_id: input_number.varasto_tarve_miinus5 }
+            data: { value: "{{ uusi[1] }}" }
+          - action: input_number.set_value
+            target: { entity_id: input_number.varasto_tarve_miinus15 }
+            data: { value: "{{ uusi[2] }}" }
+          - action: input_number.set_value
+            target: { entity_id: input_number.varasto_tarve_miinus25 }
+            data: { value: "{{ uusi[3] }}" }
+          - action: input_text.set_value
+            target: { entity_id: input_text.varasto_oppiminen }
+            data:
+              value: >
+                {% set txt = 'lämmitti ' ~ (h | round(1)) ~ ' h, ulkona ' ~ (u | round(1)) ~ ' °C. Tarve '
+                   ~ (y | map('round', 1) | join(' / ')) ~ ' → ' ~ (uusi | map('round', 1) | join(' / ')) ~ ' h' %}
+                {{ (now() - timedelta(days=1)).strftime('%-d.%-m.') }}: {{ txt | replace('.', ',') }}
+        else:
+          - action: input_text.set_value
+            target: { entity_id: input_text.varasto_oppiminen }
+            data:
+              value: "{{ (now() - timedelta(days=1)).strftime('%-d.%-m.') }}: ei opittu, {{ syy_ohitus | trim }}"
+      # Vuorokauden alun lämpö seuraavaa yötä varten
+      - if:
+          - condition: template
+            value_template: "{{ t is not none }}"
+        then:
+          - action: input_number.set_value
+            target: { entity_id: input_number.varasto_lampo_vrk_alku }
+            data: { value: "{{ t }}" }
+
+  # Hälytykset: pakkanen ja kosteus
+  - id: varasto_halytys_kylma
+    alias: Varasto - liian kylmä
+    mode: single
+    triggers:
+      - trigger: template
+        value_template: >
+          {{ states('sensor.varasto_lampotila_kylmin') | float(99)
+             < states('input_number.varasto_minimilampo') | float(14) - 2 }}
+        for: "00:30:00"
+    actions:
+      - action: notify.tomi
+        data:
+          title: Varasto kylmenee
+          message: >
+            Varaston kylmin kohta on {{ states('sensor.varasto_lampotila_kylmin') | float(0) | round(1) }} °C
+            (minimi {{ states('input_number.varasto_minimilampo') }} °C). Patteri:
+            {{ states('switch.varasto_patteri') }}. Tarkista patteri ja Shelly.
+          data: { tag: varasto_kylma }
+
+  - id: varasto_halytys_nopea_jaahtyminen
+    alias: Varasto - nopea jäähtyminen (ovi auki?)
+    mode: single
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.varasto_lampomuutos
+        below: -3
+        for: "00:10:00"
+    actions:
+      - action: notify.tomi
+        data:
+          title: Varasto jäähtyy nopeasti
+          message: >
+            Varaston lämpö laskee {{ states('sensor.varasto_lampomuutos') | float(0) | abs | round(1) }} °C tunnissa
+            (kylmin kohta nyt {{ states('sensor.varasto_lampotila_kylmin') | float(0) | round(1) }} °C).
+            Onko ovi jäänyt auki?
+          data: { tag: varasto_jaahtyy }
+
+  - id: varasto_halytys_kostea
+    alias: Varasto - liian kostea
+    mode: single
+    triggers:
+      - trigger: template
+        value_template: >
+          {{ states('sensor.varasto_kosteus') | float(0)
+             > states('input_number.varasto_kosteusraja') | float(60) + 10 }}
+        for: "02:00:00"
+    actions:
+      - action: notify.tomi
+        data:
+          title: Varasto on kostea
+          message: >
+            Varaston kosteus on {{ states('sensor.varasto_kosteus') | float(0) | round(0) | int }} %
+            ({{ states('sensor.varasto_lampotila') | float(0) | round(1) }} °C). Lämmitys nostaa jo
+            minimiä 3 °C; tarkista tuuletus.
+          data: { tag: varasto_kostea }

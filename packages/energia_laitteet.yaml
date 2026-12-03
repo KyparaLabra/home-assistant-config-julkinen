@@ -1,0 +1,1714 @@
+# NIBEN SÄHKÖVASTUS JA KODINKONEET: kulutus ja hinta laskutuskausittain + kerrat
+# Tallenna: /config/packages/energia_laitteet.yaml
+#
+# Laskutuskausi = sähkön MYYNNIN kausi (input_number.sahko_myynti_alkupaiva).
+# Hinta = sensor.sahkon_kokonaishinta (pörssihinta + marginaali + siirto + vero, ALV).
+#
+# NIBE F470:N SÄHKÖVASTUS (mitattu):
+#   Ensisijaisesti: sensor.f470_r_3x400v_power_internal_add_heat = vastuksen todellinen
+#   teho (kW), jonka NIBE itse ilmoittaa.
+#   Varalla (jos tehoanturi ei ole käytettävissä): sensor.f470_r_3x400v_int_elec_add_heat
+#   (Off / Active) -> Active = vastuksen maksimiteho. Maksimiteho luetaan NIBEn
+#   asetuksesta select.f470_r_3x400v_set_max_electrical_add (esim. "5.60 kw"),
+#   ja jos sitä ei saada, input_number.nibe_vastus_max_kw (oletus 5,6 kW).
+#
+# KODINKONEET (arvio, ei mittaria):
+#   Napauta tabletilta "Käynnistin" (tai "Ajasta halvimpaan"), niin kone oletetaan
+#   käyväksi asetetun keston ajan ja kuluttavan asetetun kWh-määrän tasaisesti.
+#   Kustannus lasketaan niiden varttien hinnoilla, joina kone oikeasti käy.
+#   Kesto ja kWh/kerta: tablettinäkymä -> Energia -> Kodinkoneet -> asetukset.
+#   Jos koneelle tulee myöhemmin älypistoke, arvion voi korvata mitatulla.
+#
+# Halvin aloitusaika: anturi sensor.<kone>_halvin_aloitus käy läpi tämän päivän ja
+# (jos julkaistu) huomisen varttihinnat ja etsii halvimman keston mittaisen jakson.
+
+input_number:
+  nibe_vastus_max_kw:
+    name: NIBE sähkövastuksen maksimiteho
+    min: 0
+    max: 10
+    step: 0.1
+    mode: box
+    unit_of_measurement: kW
+    icon: mdi:heating-coil
+  nibe_vastus_kw_porras:
+    name: NIBE vastus kW per porras (jos anturi kertoo portaan)
+    min: 0
+    max: 10
+    step: 0.1
+    mode: box
+    unit_of_measurement: kW
+  apk_kesto:
+    name: Astianpesukone ohjelman kesto
+    min: 0.25
+    max: 8
+    step: 0.25
+    mode: box
+    unit_of_measurement: h
+    icon: mdi:timer-outline
+  apk_kwh:
+    name: Astianpesukone sähkö per kerta
+    min: 0.1
+    max: 6
+    step: 0.1
+    mode: box
+    unit_of_measurement: kWh
+    icon: mdi:dishwasher
+  pesukone_kesto:
+    name: Pyykinpesukone ohjelman kesto
+    min: 0.25
+    max: 8
+    step: 0.25
+    mode: box
+    unit_of_measurement: h
+    icon: mdi:timer-outline
+  pesukone_kwh:
+    name: Pyykinpesukone sähkö per kerta
+    min: 0.1
+    max: 6
+    step: 0.1
+    mode: box
+    unit_of_measurement: kWh
+    icon: mdi:washing-machine
+  kuivausrumpu_kesto:
+    name: Kuivausrumpu ohjelman kesto
+    min: 0.25
+    max: 8
+    step: 0.25
+    mode: box
+    unit_of_measurement: h
+    icon: mdi:timer-outline
+  kuivausrumpu_kwh:
+    name: Kuivausrumpu sähkö per kerta
+    min: 0.1
+    max: 6
+    step: 0.1
+    mode: box
+    unit_of_measurement: kWh
+    icon: mdi:tumble-dryer
+
+input_datetime:
+  apk_alkoi:
+    name: Astianpesukone käynnistyi / käynnistyy
+    has_date: true
+    has_time: true
+  pesukone_alkoi:
+    name: Pyykinpesukone käynnistyi / käynnistyy
+    has_date: true
+    has_time: true
+  kuivausrumpu_alkoi:
+    name: Kuivausrumpu käynnistyi / käynnistyy
+    has_date: true
+    has_time: true
+
+input_boolean:
+  energia_laitteet_alustettu:
+    name: Laitteiden oletukset asetettu
+
+automation:
+  - alias: Energia-laitteet - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.energia_laitteet_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.nibe_vastus_kw_porras }
+        data: { value: 1 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.nibe_vastus_max_kw }
+        data: { value: 5.6 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.apk_kesto }
+        data: { value: 3.0 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.apk_kwh }
+        data: { value: 0.9 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.pesukone_kesto }
+        data: { value: 2.5 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.pesukone_kwh }
+        data: { value: 0.8 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.kuivausrumpu_kesto }
+        data: { value: 2.5 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.kuivausrumpu_kwh }
+        data: { value: 1.8 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.energia_laitteet_alustettu }
+
+  # Uusi asetus aiemmin asennettuun pakettiin: maksimiteho oletukseksi 5,6 kW, jos se on 0
+  - alias: Energia-laitteet - NIBE-vastuksen maksimiteho oletus
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: numeric_state
+        entity_id: input_number.nibe_vastus_max_kw
+        below: 0.1
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.nibe_vastus_max_kw }
+        data: { value: 5.6 }
+
+script:
+  # Kodinkone käynnistetty nyt tai ajastettu: viive_min = minuutteja nykyhetkestä
+  kodinkone_kaynnistetty:
+    alias: Kodinkone käynnistetty
+    icon: mdi:play-circle-outline
+    mode: parallel
+    fields:
+      kone:
+        description: apk, pesukone tai kuivausrumpu
+        example: apk
+      viive_min:
+        description: Käynnistyy näin monen minuutin kuluttua (0 = nyt)
+        example: 0
+    sequence:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: "input_datetime.{{ kone }}_alkoi"
+        data:
+          timestamp: "{{ (now() + timedelta(minutes=viive_min | default(0) | int(0))).timestamp() }}"
+
+template:
+  # NIBEn sähkövastuksen teho kW
+  - sensor:
+      - name: NIBE lisavastus teho
+        unique_id: nibe_lisavastus_teho
+        icon: mdi:heating-coil
+        unit_of_measurement: kW
+        device_class: power
+        state_class: measurement
+        state: >
+          {% set asetus = states('select.f470_r_3x400v_set_max_electrical_add') | lower | replace('kw', '') | trim %}
+          {% set maksimi = asetus | float(states('input_number.nibe_vastus_max_kw') | float(5.6)) %}
+          {% set maksimi = maksimi if maksimi > 0 else 5.6 %}
+          {% set teho = states('sensor.f470_r_3x400v_power_internal_add_heat') %}
+          {% if teho | is_number %}
+            {% set yks = state_attr('sensor.f470_r_3x400v_power_internal_add_heat', 'unit_of_measurement') | default('kW', true) %}
+            {% set kw = teho | float / 1000 if yks == 'W' else teho | float %}
+          {% elif states('sensor.f470_r_3x400v_int_elec_add_heat') | lower in ['active', 'on', 'running', 'käynnissä', 'päällä'] %}
+            {% set kw = maksimi %}
+          {% else %}
+            {% set kw = 0 %}
+          {% endif %}
+          {{ ([[kw, 0] | max, maksimi] | min) | round(2) }}
+
+  # Halvin aloitusaika jokaiselle kodinkoneelle
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+        seconds: 40
+      - trigger: state
+        entity_id:
+          - sensor.tabletti_sahkon_hinnat
+          - input_number.apk_kesto
+          - input_number.apk_kwh
+          - input_number.pesukone_kesto
+          - input_number.pesukone_kwh
+          - input_number.kuivausrumpu_kesto
+          - input_number.kuivausrumpu_kwh
+      - trigger: homeassistant
+        event: start
+    sensor:
+      - name: Astianpesukone halvin aloitus
+        unique_id: apk_halvin_aloitus
+        icon: mdi:dishwasher
+        device_class: timestamp
+        state: >
+          {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+          {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+          {% set p = a + b %}
+          {% set k = [((states('input_number.apk_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+          {% set kwh = states('input_number.apk_kwh') | float(1) %}
+          {% set n = now() %}
+          {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+          {% set ns = namespace(i=none, h=none) %}
+          {% for i in range(nyt_i + 1, p | count - k + 1) %}
+            {% set s = p[i:i + k] | select('number') | list %}
+            {% if s | count == k %}
+              {% set ka = (s | sum) / k %}
+              {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+            {% endif %}
+          {% endfor %}
+          {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+          {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+          {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+          {{ alku.isoformat() if alku else none }}
+        attributes:
+          eur: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.apk_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.apk_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ (ns.h * kwh / 100) | round(2) if ns.h is not none else none }}
+          keskihinta: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.apk_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.apk_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ ns.h | round(1) if ns.h is not none else none }}
+          nyt_eur: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.apk_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.apk_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ (nyt_h * kwh / 100) | round(2) if nyt_h is not none else none }}
+          viive_min: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.apk_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.apk_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ ((alku - n).total_seconds() / 60) | round(0) | int if alku else none }}
+      - name: Pyykinpesukone halvin aloitus
+        unique_id: pesukone_halvin_aloitus
+        icon: mdi:washing-machine
+        device_class: timestamp
+        state: >
+          {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+          {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+          {% set p = a + b %}
+          {% set k = [((states('input_number.pesukone_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+          {% set kwh = states('input_number.pesukone_kwh') | float(1) %}
+          {% set n = now() %}
+          {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+          {% set ns = namespace(i=none, h=none) %}
+          {% for i in range(nyt_i + 1, p | count - k + 1) %}
+            {% set s = p[i:i + k] | select('number') | list %}
+            {% if s | count == k %}
+              {% set ka = (s | sum) / k %}
+              {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+            {% endif %}
+          {% endfor %}
+          {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+          {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+          {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+          {{ alku.isoformat() if alku else none }}
+        attributes:
+          eur: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.pesukone_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.pesukone_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ (ns.h * kwh / 100) | round(2) if ns.h is not none else none }}
+          keskihinta: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.pesukone_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.pesukone_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ ns.h | round(1) if ns.h is not none else none }}
+          nyt_eur: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.pesukone_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.pesukone_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ (nyt_h * kwh / 100) | round(2) if nyt_h is not none else none }}
+          viive_min: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.pesukone_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.pesukone_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ ((alku - n).total_seconds() / 60) | round(0) | int if alku else none }}
+      - name: Kuivausrumpu halvin aloitus
+        unique_id: kuivausrumpu_halvin_aloitus
+        icon: mdi:tumble-dryer
+        device_class: timestamp
+        state: >
+          {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+          {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+          {% set p = a + b %}
+          {% set k = [((states('input_number.kuivausrumpu_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+          {% set kwh = states('input_number.kuivausrumpu_kwh') | float(1) %}
+          {% set n = now() %}
+          {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+          {% set ns = namespace(i=none, h=none) %}
+          {% for i in range(nyt_i + 1, p | count - k + 1) %}
+            {% set s = p[i:i + k] | select('number') | list %}
+            {% if s | count == k %}
+              {% set ka = (s | sum) / k %}
+              {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+            {% endif %}
+          {% endfor %}
+          {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+          {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+          {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+          {{ alku.isoformat() if alku else none }}
+        attributes:
+          eur: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.kuivausrumpu_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.kuivausrumpu_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ (ns.h * kwh / 100) | round(2) if ns.h is not none else none }}
+          keskihinta: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.kuivausrumpu_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.kuivausrumpu_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ ns.h | round(1) if ns.h is not none else none }}
+          nyt_eur: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.kuivausrumpu_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.kuivausrumpu_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ (nyt_h * kwh / 100) | round(2) if nyt_h is not none else none }}
+          viive_min: >
+            {% set a = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set b = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set p = a + b %}
+            {% set k = [((states('input_number.kuivausrumpu_kesto') | float(2)) * 4) | round(0, 'ceil') | int, 1] | max %}
+            {% set kwh = states('input_number.kuivausrumpu_kwh') | float(1) %}
+            {% set n = now() %}
+            {% set nyt_i = n.hour * 4 + n.minute // 15 %}
+            {% set ns = namespace(i=none, h=none) %}
+            {% for i in range(nyt_i + 1, p | count - k + 1) %}
+              {% set s = p[i:i + k] | select('number') | list %}
+              {% if s | count == k %}
+                {% set ka = (s | sum) / k %}
+                {% if ns.h is none or ka < ns.h %}{% set ns.i = i %}{% set ns.h = ka %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set sn = p[nyt_i:nyt_i + k] | select('number') | list %}
+            {% set nyt_h = (sn | sum) / k if sn | count == k else none %}
+            {% set alku = (today_at('00:00') + timedelta(minutes=15 * ns.i)) if ns.i is not none else none %}
+            {{ ((alku - n).total_seconds() / 60) | round(0) | int if alku else none }}
+
+  # Kertymät minuutin välein (sama laskenta kuin auton latauksella ja saunalla)
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    sensor:
+      # NIBEn sähkövastus (mitattu teho)
+      - name: NIBE lisavastus kausi
+        unique_id: nibe_lisavastus_kausi
+        icon: mdi:heating-coil
+        unit_of_measurement: EUR
+        device_class: monetary
+        state: >
+          {% set n = now().replace(microsecond=0) %}
+          {% set nyt = n.isoformat() %}
+          {% set teho = states('sensor.nibe_lisavastus_teho') | float(0) %}
+          {% set aktiivinen = teho > 0.05 %}
+          {% set pa = this.attributes.get('paivitetty') %}
+          {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+          {% set dk = teho * dh %}
+          {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+          {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+          {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+          {% set uusi = alku > alkoi %}
+          {% set eur0 = 0 if uusi else this.state | float(0) %}
+          {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+          {% set historia = this.attributes.get('historia', []) | list %}
+          {% if uusi %}
+            {% set historia = ([{'alku': alkoi,
+                                 'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                 'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                 'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+          {% endif %}
+          {% set kesken = this.attributes.get('kesken') %}
+          {% set kerrat = this.attributes.get('kerrat', []) | list %}
+          {% if kesken %}
+            {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                             'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                             'eur': (kesken.eur | float(0) + de) | round(4)} %}
+            {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 300 %}
+              {% if kesken.kwh >= 0.1 %}
+                {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                   'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+              {% endif %}
+              {% set kesken = none %}
+            {% endif %}
+          {% elif aktiivinen %}
+            {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+          {% endif %}
+          {{ (eur0 + de) | round(4) }}
+        attributes:
+          kwh: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set teho = states('sensor.nibe_lisavastus_teho') | float(0) %}
+            {% set aktiivinen = teho > 0.05 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = teho * dh %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 300 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ (kwh0 + dk) | round(3) }}
+          alkoi: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set teho = states('sensor.nibe_lisavastus_teho') | float(0) %}
+            {% set aktiivinen = teho > 0.05 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = teho * dh %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 300 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ alku if uusi else alkoi }}
+          historia: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set teho = states('sensor.nibe_lisavastus_teho') | float(0) %}
+            {% set aktiivinen = teho > 0.05 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = teho * dh %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 300 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ historia }}
+          kesken: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set teho = states('sensor.nibe_lisavastus_teho') | float(0) %}
+            {% set aktiivinen = teho > 0.05 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = teho * dh %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 300 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ kesken }}
+          kerrat: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set teho = states('sensor.nibe_lisavastus_teho') | float(0) %}
+            {% set aktiivinen = teho > 0.05 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = teho * dh %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 300 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ kerrat }}
+          paivitetty: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set teho = states('sensor.nibe_lisavastus_teho') | float(0) %}
+            {% set aktiivinen = teho > 0.05 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = teho * dh %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 300 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ nyt }}
+
+      # Astianpesukone (arvio käynnistyksen ja asetusten perusteella)
+      - name: Astianpesukone kausi
+        unique_id: apk_kausi
+        icon: mdi:dishwasher
+        unit_of_measurement: EUR
+        device_class: monetary
+        state: >
+          {% set n = now().replace(microsecond=0) %}
+          {% set nyt = n.isoformat() %}
+          {% set t0 = state_attr('input_datetime.apk_alkoi', 'timestamp') | float(0) %}
+          {% set kesto_h = states('input_number.apk_kesto') | float(2) %}
+          {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+          {% set pa = this.attributes.get('paivitetty') %}
+          {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+          {% set dk = (states('input_number.apk_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+          {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+          {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+          {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+          {% set uusi = alku > alkoi %}
+          {% set eur0 = 0 if uusi else this.state | float(0) %}
+          {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+          {% set historia = this.attributes.get('historia', []) | list %}
+          {% if uusi %}
+            {% set historia = ([{'alku': alkoi,
+                                 'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                 'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                 'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+          {% endif %}
+          {% set kesken = this.attributes.get('kesken') %}
+          {% set kerrat = this.attributes.get('kerrat', []) | list %}
+          {% if kesken %}
+            {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                             'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                             'eur': (kesken.eur | float(0) + de) | round(4)} %}
+            {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+              {% if kesken.kwh >= 0.1 %}
+                {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                   'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+              {% endif %}
+              {% set kesken = none %}
+            {% endif %}
+          {% elif aktiivinen %}
+            {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+          {% endif %}
+          {{ (eur0 + de) | round(4) }}
+        attributes:
+          kwh: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.apk_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.apk_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.apk_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ (kwh0 + dk) | round(3) }}
+          alkoi: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.apk_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.apk_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.apk_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ alku if uusi else alkoi }}
+          historia: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.apk_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.apk_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.apk_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ historia }}
+          kesken: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.apk_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.apk_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.apk_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ kesken }}
+          kerrat: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.apk_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.apk_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.apk_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ kerrat }}
+          paivitetty: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.apk_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.apk_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.apk_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ nyt }}
+
+      # Pyykinpesukone (arvio käynnistyksen ja asetusten perusteella)
+      - name: Pyykinpesukone kausi
+        unique_id: pesukone_kausi
+        icon: mdi:washing-machine
+        unit_of_measurement: EUR
+        device_class: monetary
+        state: >
+          {% set n = now().replace(microsecond=0) %}
+          {% set nyt = n.isoformat() %}
+          {% set t0 = state_attr('input_datetime.pesukone_alkoi', 'timestamp') | float(0) %}
+          {% set kesto_h = states('input_number.pesukone_kesto') | float(2) %}
+          {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+          {% set pa = this.attributes.get('paivitetty') %}
+          {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+          {% set dk = (states('input_number.pesukone_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+          {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+          {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+          {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+          {% set uusi = alku > alkoi %}
+          {% set eur0 = 0 if uusi else this.state | float(0) %}
+          {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+          {% set historia = this.attributes.get('historia', []) | list %}
+          {% if uusi %}
+            {% set historia = ([{'alku': alkoi,
+                                 'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                 'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                 'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+          {% endif %}
+          {% set kesken = this.attributes.get('kesken') %}
+          {% set kerrat = this.attributes.get('kerrat', []) | list %}
+          {% if kesken %}
+            {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                             'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                             'eur': (kesken.eur | float(0) + de) | round(4)} %}
+            {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+              {% if kesken.kwh >= 0.1 %}
+                {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                   'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+              {% endif %}
+              {% set kesken = none %}
+            {% endif %}
+          {% elif aktiivinen %}
+            {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+          {% endif %}
+          {{ (eur0 + de) | round(4) }}
+        attributes:
+          kwh: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.pesukone_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.pesukone_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.pesukone_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ (kwh0 + dk) | round(3) }}
+          alkoi: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.pesukone_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.pesukone_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.pesukone_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ alku if uusi else alkoi }}
+          historia: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.pesukone_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.pesukone_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.pesukone_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ historia }}
+          kesken: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.pesukone_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.pesukone_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.pesukone_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ kesken }}
+          kerrat: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.pesukone_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.pesukone_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.pesukone_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ kerrat }}
+          paivitetty: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.pesukone_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.pesukone_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.pesukone_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ nyt }}
+
+      # Kuivausrumpu (arvio käynnistyksen ja asetusten perusteella)
+      - name: Kuivausrumpu kausi
+        unique_id: kuivausrumpu_kausi
+        icon: mdi:tumble-dryer
+        unit_of_measurement: EUR
+        device_class: monetary
+        state: >
+          {% set n = now().replace(microsecond=0) %}
+          {% set nyt = n.isoformat() %}
+          {% set t0 = state_attr('input_datetime.kuivausrumpu_alkoi', 'timestamp') | float(0) %}
+          {% set kesto_h = states('input_number.kuivausrumpu_kesto') | float(2) %}
+          {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+          {% set pa = this.attributes.get('paivitetty') %}
+          {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+          {% set dk = (states('input_number.kuivausrumpu_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+          {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+          {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+          {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+          {% set uusi = alku > alkoi %}
+          {% set eur0 = 0 if uusi else this.state | float(0) %}
+          {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+          {% set historia = this.attributes.get('historia', []) | list %}
+          {% if uusi %}
+            {% set historia = ([{'alku': alkoi,
+                                 'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                 'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                 'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+          {% endif %}
+          {% set kesken = this.attributes.get('kesken') %}
+          {% set kerrat = this.attributes.get('kerrat', []) | list %}
+          {% if kesken %}
+            {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                             'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                             'eur': (kesken.eur | float(0) + de) | round(4)} %}
+            {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+              {% if kesken.kwh >= 0.1 %}
+                {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                   'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+              {% endif %}
+              {% set kesken = none %}
+            {% endif %}
+          {% elif aktiivinen %}
+            {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+          {% endif %}
+          {{ (eur0 + de) | round(4) }}
+        attributes:
+          kwh: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.kuivausrumpu_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.kuivausrumpu_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.kuivausrumpu_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ (kwh0 + dk) | round(3) }}
+          alkoi: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.kuivausrumpu_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.kuivausrumpu_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.kuivausrumpu_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ alku if uusi else alkoi }}
+          historia: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.kuivausrumpu_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.kuivausrumpu_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.kuivausrumpu_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ historia }}
+          kesken: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.kuivausrumpu_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.kuivausrumpu_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.kuivausrumpu_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ kesken }}
+          kerrat: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.kuivausrumpu_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.kuivausrumpu_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.kuivausrumpu_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ kerrat }}
+          paivitetty: >
+            {% set n = now().replace(microsecond=0) %}
+            {% set nyt = n.isoformat() %}
+            {% set t0 = state_attr('input_datetime.kuivausrumpu_alkoi', 'timestamp') | float(0) %}
+            {% set kesto_h = states('input_number.kuivausrumpu_kesto') | float(2) %}
+            {% set aktiivinen = t0 > 0 and t0 <= n.timestamp() < t0 + kesto_h * 3600 %}
+            {% set pa = this.attributes.get('paivitetty') %}
+            {% set dh = [((n - as_datetime(pa)).total_seconds() / 3600) if pa else 0, 3 / 60] | min %}
+            {% set dk = (states('input_number.kuivausrumpu_kwh') | float(1) / kesto_h * dh) if aktiivinen else 0 %}
+            {% set de = dk * states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set historia = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set historia = ([{'alku': alkoi,
+                                   'loppu': (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d'),
+                                   'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                                   'eur': this.state | float(0) | round(2)}] + historia)[:24] %}
+            {% endif %}
+            {% set kesken = this.attributes.get('kesken') %}
+            {% set kerrat = this.attributes.get('kerrat', []) | list %}
+            {% if kesken %}
+              {% set kesken = {'alku': kesken.alku, 'viim': nyt if aktiivinen else kesken.viim,
+                               'kwh': (kesken.kwh | float(0) + dk) | round(3),
+                               'eur': (kesken.eur | float(0) + de) | round(4)} %}
+              {% if not aktiivinen and (n - as_datetime(kesken.viim)).total_seconds() > 0 %}
+                {% if kesken.kwh >= 0.1 %}
+                  {% set kerrat = ([{'alku': kesken.alku, 'loppu': kesken.viim,
+                                     'kwh': kesken.kwh | round(1), 'eur': kesken.eur | round(2)}] + kerrat)[:20] %}
+                {% endif %}
+                {% set kesken = none %}
+              {% endif %}
+            {% elif aktiivinen %}
+              {% set kesken = {'alku': nyt, 'viim': nyt, 'kwh': dk | round(3), 'eur': de | round(4)} %}
+            {% endif %}
+            {{ nyt }}

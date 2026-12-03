@@ -1,0 +1,66 @@
+# SUOMALAISET NIMIPÄIVÄT TABLETILLE
+# Tallenna: /config/packages/nimipaivat.yaml
+#
+# Tämän päivän nimipäivät haetaan Abalin Nameday -rajapinnasta (ilmainen, ei avainta)
+# Suomen ajan mukaisella päivämäärällä. Mukana vain Suomen kalenterin nimet (maakoodi "fi"),
+# ei ruotsinkielisiä eikä ortodoksisia nimipäiviä.
+#   sensor.nimipaivat_tanaan   esim. "Kaarina, Karin"  (tyhjä = ei nimipäiviä)
+#   sensor.nimipaivat_huomenna huomisen nimipäivät samassa muodossa
+#
+# Haku tehdään tunnin välein ja heti keskiyön jälkeen. Jos palvelu ei vastaa,
+# sensori näyttää edellisen arvon (tai on tuntematon).
+
+rest:
+  # Päivä ja kuukausi Suomen ajasta, joten nimet vaihtuvat Suomen keskiyöllä
+  - resource_template: "https://nameday.abalin.net/api/V2/date?day={{ now().day }}&month={{ now().month }}"
+    scan_interval: 3600
+    timeout: 20
+    headers:
+      Accept: application/json
+    sensor:
+      - name: Nimipaivat tanaan
+        unique_id: nimipaivat_tanaan
+        icon: mdi:cake-variant-outline
+        # Vastaus on muotoa {"success": true, "data": {...}} tai data on lista.
+        # Suomen nimet ovat avaimella "fi"; varalla myös "namedays"-alikenttä.
+        value_template: >
+          {% set d = value_json.data if value_json is mapping and 'data' in value_json else value_json %}
+          {% if d is mapping %}{% set r = d %}
+          {% elif d is iterable and d is not string and d | count > 0 %}{% set r = d[0] %}
+          {% else %}{% set r = {} %}{% endif %}
+          {% if r is mapping and 'namedays' in r %}{% set r = r.namedays %}{% endif %}
+          {% set nimet = r.get('fi', '') if r is mapping else '' %}
+          {{ (nimet | join(', ') if nimet is iterable and nimet is not string else nimet) | trim | truncate(250) }}
+        json_attributes_path: "$"
+        json_attributes:
+          - data
+
+  # Huomisen nimipäivät
+  - resource_template: "{% set h = now() + timedelta(days=1) %}https://nameday.abalin.net/api/V2/date?day={{ h.day }}&month={{ h.month }}"
+    scan_interval: 3600
+    timeout: 20
+    headers:
+      Accept: application/json
+    sensor:
+      - name: Nimipaivat huomenna
+        unique_id: nimipaivat_huomenna
+        icon: mdi:cake-variant-outline
+        value_template: >
+          {% set d = value_json.data if value_json is mapping and 'data' in value_json else value_json %}
+          {% if d is mapping %}{% set r = d %}
+          {% elif d is iterable and d is not string and d | count > 0 %}{% set r = d[0] %}
+          {% else %}{% set r = {} %}{% endif %}
+          {% if r is mapping and 'namedays' in r %}{% set r = r.namedays %}{% endif %}
+          {% set nimet = r.get('fi', '') if r is mapping else '' %}
+          {{ (nimet | join(', ') if nimet is iterable and nimet is not string else nimet) | trim | truncate(250) }}
+
+automation:
+  # Uudet nimet heti vuorokauden vaihduttua (ei vasta seuraavalla tunnin haulla)
+  - alias: Nimipäivät - päivitys keskiyöllä
+    mode: single
+    trigger:
+      - platform: time
+        at: "00:01:00"
+    action:
+      - action: homeassistant.update_entity
+        target: { entity_id: [sensor.nimipaivat_tanaan, sensor.nimipaivat_huomenna] }

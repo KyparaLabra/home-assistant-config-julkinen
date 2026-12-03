@@ -1,0 +1,416 @@
+# HERÄTYS: oma herätysaika jokaiselle viikonpäivälle, ja koti herää sen mukaan
+# Tallenna: /config/packages/heratys.yaml
+#
+# Asetukset: tablettinäkymä -> Koti -> Herätys-kortti -> Herätys-ikkuna
+#   * Jokaiselle päivälle päälle/pois ja kellonaika.
+#   * "Ohita seuraava herätys": seuraava herätys jätetään väliin (esim. vapaapäivä),
+#     ja valinta palautuu itsestään pois sen jälkeen.
+#
+# Mitä herätys tekee (vain kun joku on kotona eikä lomamoodi ole päällä):
+#   * Makuuhuone: valot syttyvät pehmeästi (heräämisvalo) valittu aika ennen herätystä
+#     (oletus 15 min): himmeästä lämpimästä valosta 70 %:iin. Vain kun ulkona on pimeää.
+#   * Ruokailutila: luster syttyy herätyshetkellä 70 %:iin (vain pimeällä).
+#   * Ilmalämpöpumppu: aamun esilämmitys (+1 °C) 30 min ennen herätystä
+#     (packages/ilmalampopumppu_ohjaus.yaml käyttää tämän päivän herätysaikaa).
+#   * Valinnainen: televisio ja TV-boksi päälle valitulle kanavalle herätyksen jälkeen.
+#   * Valinnainen: aamutiedote. Kun jääkaapin ovi avataan (tai keittiössä liikutaan)
+#     ensimmäisen kerran herätyksen jälkeen (3 h sisällä), tabletti kertoo sään, päivän nimipäivät,
+#     sähkön keskihinnan sekä halvimman ja kalleimman vartin (kellonaika ja hinta), päivän kalenterin
+#     ja auton tilanteen (akku sekä onko aamulämmitys asetettu ja mihin aikaan).
+#
+#   sensor.heratys_tanaan     tämän päivän herätys "HH:MM" tai "ei"
+#   sensor.heratys_seuraava   seuraavan herätyksen aikaleima (tabletin kortti)
+
+input_boolean:
+  heratys_ma: { name: Herätys maanantaina, icon: mdi:alarm }
+  heratys_ti: { name: Herätys tiistaina, icon: mdi:alarm }
+  heratys_ke: { name: Herätys keskiviikkona, icon: mdi:alarm }
+  heratys_to: { name: Herätys torstaina, icon: mdi:alarm }
+  heratys_pe: { name: Herätys perjantaina, icon: mdi:alarm }
+  heratys_la: { name: Herätys lauantaina, icon: mdi:alarm }
+  heratys_su: { name: Herätys sunnuntaina, icon: mdi:alarm }
+  heratys_ohita:
+    name: Ohita seuraava herätys
+    icon: mdi:alarm-off
+  heratys_valot:
+    name: Valot herätyksessä
+    icon: mdi:weather-sunset-up
+  heratys_tv:
+    name: Televisio päälle herätyksessä
+    icon: mdi:television
+  heratys_tiedote:
+    name: Aamutiedote tabletilta
+    icon: mdi:account-voice
+  heratys_tiedote_kerrottu:
+    name: Aamutiedote kerrottu tänään
+  heratys_alustettu:
+    name: Herätyksen oletukset asetettu
+
+input_datetime:
+  heratys_ma_aika: { name: Herätys maanantaina klo, has_date: false, has_time: true }
+  heratys_ti_aika: { name: Herätys tiistaina klo, has_date: false, has_time: true }
+  heratys_ke_aika: { name: Herätys keskiviikkona klo, has_date: false, has_time: true }
+  heratys_to_aika: { name: Herätys torstaina klo, has_date: false, has_time: true }
+  heratys_pe_aika: { name: Herätys perjantaina klo, has_date: false, has_time: true }
+  heratys_la_aika: { name: Herätys lauantaina klo, has_date: false, has_time: true }
+  heratys_su_aika: { name: Herätys sunnuntaina klo, has_date: false, has_time: true }
+
+input_number:
+  heratys_valot_ennen:
+    name: Heräämisvalo alkaa ennen herätystä
+    min: 0
+    max: 30
+    step: 5
+    unit_of_measurement: min
+    icon: mdi:weather-sunset-up
+  heratys_tv_viive:
+    name: Televisio päälle herätyksen jälkeen
+    min: 0
+    max: 60
+    step: 5
+    unit_of_measurement: min
+    icon: mdi:television-play
+  heratys_tv_kanava:
+    name: Aamun TV-kanava
+    min: 1
+    max: 99
+    step: 1
+    mode: box
+    icon: mdi:numeric
+
+template:
+  - sensor:
+      - name: Herätys tänään
+        unique_id: heratys_tanaan
+        icon: mdi:alarm
+        # "ei", jos tänään ei ole herätystä tai seuraava (tämän päivän) herätys ohitetaan
+        state: >
+          {% set p = ['ma','ti','ke','to','pe','la','su'][now().weekday()] %}
+          {% set aika = states('input_datetime.heratys_' ~ p ~ '_aika') %}
+          {% if is_state('input_boolean.heratys_' ~ p, 'on') and aika not in ['unknown', 'unavailable'] %}
+            {% if is_state('input_boolean.heratys_ohita', 'on') and today_at(aika) > now() %}ei
+            {% else %}{{ aika[:5] }}{% endif %}
+          {% else %}ei{% endif %}
+        attributes:
+          # tämän päivän asetettu aika ohituksesta riippumatta (ohituksen nollausta varten)
+          asetettu: >
+            {% set p = ['ma','ti','ke','to','pe','la','su'][now().weekday()] %}
+            {% set aika = states('input_datetime.heratys_' ~ p ~ '_aika') %}
+            {{ aika[:5] if is_state('input_boolean.heratys_' ~ p, 'on') and aika not in ['unknown', 'unavailable'] else 'ei' }}
+
+      - name: Herätys seuraava
+        unique_id: heratys_seuraava
+        device_class: timestamp
+        state: >
+          {% set ns = namespace(t=none, ohita=is_state('input_boolean.heratys_ohita', 'on')) %}
+          {% for d in range(8) %}
+            {% set pv = now() + timedelta(days=d) %}
+            {% set p = ['ma','ti','ke','to','pe','la','su'][pv.weekday()] %}
+            {% set aika = states('input_datetime.heratys_' ~ p ~ '_aika') %}
+            {% if ns.t is none and is_state('input_boolean.heratys_' ~ p, 'on') and aika not in ['unknown', 'unavailable'] %}
+              {% set k = today_at(aika) + timedelta(days=d) %}
+              {% if k > now() %}
+                {% if ns.ohita %}{% set ns.ohita = false %}{% else %}{% set ns.t = k %}{% endif %}
+              {% endif %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.t.isoformat() if ns.t else none }}
+        availability: >
+          {{ ['ma','ti','ke','to','pe','la','su'] | map('regex_replace', '^', 'input_boolean.heratys_') | select('is_state', 'on') | list | count > 0 }}
+
+script:
+  # Aamutiedote uudelleen Koti-välilehden napista (ehdot ohitetaan: toimii mihin aikaan tahansa)
+  aamutiedote_uudelleen:
+    alias: Lue aamutiedote uudelleen
+    icon: mdi:account-voice
+    mode: single
+    sequence:
+      - action: automation.trigger
+        target: { entity_id: automation.heratys_aamutiedote }
+        data: { skip_condition: true }
+
+automation:
+  - alias: Herätys - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.heratys_alustettu
+        state: "off"
+    action:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: [input_datetime.heratys_ma_aika, input_datetime.heratys_ti_aika, input_datetime.heratys_ke_aika,
+                      input_datetime.heratys_to_aika, input_datetime.heratys_pe_aika]
+        data: { time: "06:30:00" }
+      - action: input_datetime.set_datetime
+        target: { entity_id: [input_datetime.heratys_la_aika, input_datetime.heratys_su_aika] }
+        data: { time: "08:00:00" }
+      - action: input_boolean.turn_on
+        target:
+          entity_id: [input_boolean.heratys_ma, input_boolean.heratys_ti, input_boolean.heratys_ke,
+                      input_boolean.heratys_to, input_boolean.heratys_pe, input_boolean.heratys_valot]
+      - action: input_number.set_value
+        target: { entity_id: input_number.heratys_valot_ennen }
+        data: { value: 15 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.heratys_tv_viive }
+        data: { value: 10 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.heratys_tv_kanava }
+        data: { value: 1 }
+      # Vanhat ILP:n herätysajat siirretään uusiin (arki ma-pe, viikonloppu la-su), jos ne on asetettu
+      - if:
+          - condition: template
+            value_template: "{{ states('input_datetime.ilma_herays_arki') not in ['unknown', 'unavailable', ''] }}"
+        then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: [input_datetime.heratys_ma_aika, input_datetime.heratys_ti_aika, input_datetime.heratys_ke_aika,
+                          input_datetime.heratys_to_aika, input_datetime.heratys_pe_aika]
+            data: { time: "{{ states('input_datetime.ilma_herays_arki') }}" }
+      - if:
+          - condition: template
+            value_template: "{{ states('input_datetime.ilma_herays_vkl') not in ['unknown', 'unavailable', ''] }}"
+        then:
+          - action: input_datetime.set_datetime
+            target: { entity_id: [input_datetime.heratys_la_aika, input_datetime.heratys_su_aika] }
+            data: { time: "{{ states('input_datetime.ilma_herays_vkl') }}" }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.heratys_alustettu }
+
+  # Heräämisvalo makuuhuoneeseen ja luster ruokailutilaan
+  - alias: Herätys - valot
+    mode: parallel
+    trigger:
+      # makuuhuone: valittu aika ennen herätystä (0 min = herätyshetkellä)
+      - platform: template
+        id: makuuhuone
+        value_template: >
+          {% set h = states('sensor.heratys_tanaan') %}
+          {{ h != 'ei' and today_at(h) - timedelta(minutes=states('input_number.heratys_valot_ennen') | int(15)) <= now() < today_at(h) + timedelta(minutes=5) }}
+      - platform: template
+        id: luster
+        value_template: >
+          {% set h = states('sensor.heratys_tanaan') %}
+          {{ h != 'ei' and today_at(h) <= now() < today_at(h) + timedelta(minutes=5) }}
+    condition:
+      - condition: state
+        entity_id: input_boolean.heratys_valot
+        state: "on"
+      - condition: template
+        value_template: "{{ states('zone.home') | int(0) > 0 and not is_state('input_boolean.lomamoodi', 'on') }}"
+      # vain pimeällä: aurinko ei ole vielä noussut tai nousi alle 30 min sitten
+      - condition: template
+        value_template: >
+          {{ is_state('sun.sun', 'below_horizon')
+             or (now() - (state_attr('sun.sun', 'next_rising') | as_datetime - timedelta(days=1))).total_seconds() < 1800 }}
+    action:
+      - choose:
+          - conditions: "{{ trigger.id == 'makuuhuone' }}"
+            sequence:
+              - variables:
+                  kesto: >
+                    {% set h = today_at(states('sensor.heratys_tanaan')) %}
+                    {{ [((h - now()).total_seconds()) | int, 1] | max }}
+              - action: light.turn_on
+                target: { entity_id: [light.makuuhuone_makuuhuone_1, light.makuuhuone_makuuhuone_2, light.makuuhuone_makuuhuone_3] }
+                data: { brightness_pct: 1, color_temp_kelvin: 2200 }
+              - delay: "00:00:02"
+              - action: light.turn_on
+                target: { entity_id: [light.makuuhuone_makuuhuone_1, light.makuuhuone_makuuhuone_2, light.makuuhuone_makuuhuone_3] }
+                data:
+                  brightness_pct: 70
+                  color_temp_kelvin: 3000
+                  transition: "{{ kesto }}"
+          - conditions: "{{ trigger.id == 'luster' }}"
+            sequence:
+              - action: light.turn_on
+                target:
+                  entity_id: [light.hue_ambiance_luster_1, light.hue_ambiance_luster_2, light.hue_ambiance_luster_3,
+                              light.hue_ambiance_luster_4, light.hue_ambiance_luster_5, light.hue_ambiance_luster_6]
+                data: { brightness_pct: 70, color_temp_kelvin: 3000, transition: 30 }
+
+  # Televisio ja boksi päälle valitulle kanavalle
+  - alias: Herätys - televisio
+    mode: single
+    trigger:
+      - platform: template
+        value_template: >
+          {% set h = states('sensor.heratys_tanaan') %}
+          {% set v = timedelta(minutes=states('input_number.heratys_tv_viive') | int(10)) %}
+          {{ h != 'ei' and today_at(h) + v <= now() < today_at(h) + v + timedelta(minutes=5) }}
+    condition:
+      - condition: state
+        entity_id: input_boolean.heratys_tv
+        state: "on"
+      - condition: template
+        value_template: "{{ states('zone.home') | int(0) > 0 and not is_state('input_boolean.lomamoodi', 'on') }}"
+      # Sammutettu LG näkyy usein "unavailable"-tilassa (webOS-integraatio ei saa yhteyttä),
+      # ei "off". Kaikki muu kuin päällä oleva tila tulkitaan sammutetuksi.
+      - condition: template
+        value_template: "{{ states('media_player.olohuone_lg_webos_tv_70nano756pa') in ['off', 'unavailable', 'unknown', 'standby'] }}"
+    action:
+      # Elisa Viihde -sovellus boksille, televisio herää CEC:llä ja vaihdetaan boksin tuloon
+      - action: script.tv_elisa_paalle
+      - delay: "00:00:10"
+      - action: script.tv_kanava
+        continue_on_error: true
+        data:
+          numero: "{{ states('input_number.heratys_tv_kanava') | int(1) }}"
+
+  # "Ohita seuraava herätys" palautuu pois, kun ohitettu herätys on mennyt
+  - alias: Herätys - ohituksen nollaus
+    mode: single
+    trigger:
+      - platform: template
+        value_template: >
+          {% set h = state_attr('sensor.heratys_tanaan', 'asetettu') %}
+          {{ h not in [none, 'ei'] and now() >= today_at(h) }}
+    condition:
+      - condition: state
+        entity_id: input_boolean.heratys_ohita
+        state: "on"
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.heratys_ohita }
+
+  # Aamutiedote: kun jääkaapin ovi avataan ensimmäisen kerran herätyksen jälkeen (3 h sisällä),
+  # kerran päivässä
+  - alias: Herätys - aamutiedote
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.keittio_jaakaapin_ovi_ovi
+        to: "on"
+    condition:
+      - condition: state
+        entity_id: input_boolean.heratys_tiedote
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.heratys_tiedote_kerrottu
+        state: "off"
+      - condition: template
+        value_template: >
+          {% set h = states('sensor.heratys_tanaan') %}
+          {{ h != 'ei' and today_at(h) <= now() < today_at(h) + timedelta(hours=3) }}
+      # 30.11.2026: jos tabletti ei vastaa, tiedotetta ei merkitä kerrotuksi. Seuraava jääkaapin
+      # avaus (3 h sisällä herätyksestä) yrittää uudelleen. Ennen tiedote meni silloin puhelimeen
+      # ilmoituksena eikä tullut enää tabletista.
+      - condition: template
+        value_template: "{{ states('notify.kayttajan_tomi_tab_s9_fe_text_to_speech') != 'unavailable' }}"
+    action:
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.heratys_tiedote_kerrottu }
+      - action: weather.get_forecasts
+        continue_on_error: true
+        target: { entity_id: weather.koti }
+        data: { type: daily }
+        response_variable: ennuste
+      - variables:
+          ulko: "{{ states('sensor.auton_esilammitys_ulkolampo') | float(0) | round(0) | int }}"
+          paiva: >
+            {% set f = (ennuste or {}).get('weather.koti', {}).get('forecast', []) %}
+            {{ f[0] if f | count > 0 else {} }}
+          ehdot: >
+            {{ {'clear-night': 'selkeää', 'sunny': 'aurinkoista', 'partlycloudy': 'puolipilvistä', 'cloudy': 'pilvistä',
+                'fog': 'sumuista', 'rainy': 'sateista', 'pouring': 'rankkasadetta', 'snowy': 'lumisadetta',
+                'snowy-rainy': 'räntäsadetta', 'windy': 'tuulista', 'lightning-rainy': 'ukkosta'} }}
+          hinta: "{{ states('sensor.sahkon_kokonaishinta') | float(0) | round(0) | int }}"
+          tapahtumat: "{{ state_attr('sensor.tabletti_kalenteri', 'tanaan') or [] }}"
+      - action: script.tabletti_puhu
+        continue_on_error: true
+        data:
+          viesti: >
+            Huomenta.
+            Ulkona on {{ ulko | abs }} astetta {{ 'pakkasta' if ulko < 0 else 'lämmintä' }}{% if paiva.condition is defined %},
+            ja päivästä ennustetaan {{ ehdot.get(paiva.condition, '') }}{% endif %}.
+            {% set np = states('sensor.nimipaivat_tanaan') %}
+            {% if np not in ['unknown', 'unavailable', 'none', ''] %}Nimipäivää viettää tänään {{ np | replace(', ', ' ja ') if np.count(',') == 1 else np }}.{% endif %}
+            {# Liputus- ja pyhäpäivä (liputuspaivat.yaml) #}
+            {% set lp = state_attr('sensor.liputuspaiva', 'tanaan') %}
+            {% set pyha = state_attr('sensor.liputuspaiva', 'pyha') %}
+            {% if lp and lp.nimi is defined %}
+              {% set lo = lp.loppu | string %}
+              Tänään on {{ lp.nimi }}, ja on liputuspäivä{% if lp.alku | string | regex_match('^\\d') %}: liputus alkaa kello {{ lp.alku | string | replace('.00', '') }}
+              {%- if lo.startswith('aurinko') %} ja päättyy auringonlaskuun{% elif lo | regex_match('^\\d') %} ja päättyy kello {{ lo | replace('.00', '') }}{% endif %}{% endif %}.
+            {% elif pyha %}Tänään on {{ pyha }}, eli pyhäpäivä.{% endif %}
+            {# Joulukalenteri joulukuussa (joulukalenteri.yaml), vain jos luukku on avaamatta #}
+            {% set jp = states('sensor.joulukalenteri_paiva') | int(0) %}
+            {% if jp > 0 and is_state('input_boolean.joulukalenteri_luukku_' ~ jp, 'off') %}Joulukalenterissa odottaa tänään luukku {{ jp }}. Se ei avaa itseään.{% endif %}
+            {# Yön kamerahavainnot uniaikana (kamerat.yaml) #}
+            {% set uts = state_attr('input_datetime.kamerat_uni_alku', 'timestamp') %}
+            {% if is_state('input_boolean.kamerat_yoloki', 'on') and uts and now() - (uts | as_datetime | as_local) < timedelta(hours=15) %}
+              {% set ua = uts | as_datetime | as_local %}
+              {% set hv = namespace(l=[]) %}
+              {% for v in state_attr('sensor.kamerat_yon_havainnot', 'havainnot') or [] %}
+                {% if as_datetime(v.aika) >= ua %}{% set hv.l = [v] + hv.l %}{% endif %}
+              {% endfor %}
+              {% set kohde = {'henkilo': 'henkilön', 'ajoneuvo': 'ajoneuvon', 'elain': 'eläimen'} %}
+              {% set paikka = {'etuovi': 'etuovella', 'autokatos': 'autokatoksessa'} %}
+              {% if hv.l | count == 0 %}Yöllä pihalla oli hiljaista, kamerat eivät huomanneet mitään.
+              {% else %}Yöllä kamerat huomasivat pihalla {{ 'yhden kerran' if hv.l | count == 1 else hv.l | count ~ ' kertaa' }}:
+                {% for v in hv.l[:4] %}{{ kohde.get(v.tyyppi, v.tyyppi) }} {{ paikka.get(v.kamera, v.kamera) }} kello {{ as_datetime(v.aika).hour }}.{{ '%02d' | format(as_datetime(v.aika).minute) }}{{ ', ' if not loop.last else '' }}{% endfor %}{{ ', ja ' ~ (hv.l | count - 4) ~ ' muuta' if hv.l | count > 4 else '' }}.
+              {% endif %}
+            {% endif %}
+            {% set hl = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set ns = namespace(sum=0, n=0, min=none, mini=0, max=none, maxi=0) %}
+            {# vain tästä vartista keskiyöhön: mennyttä halvinta hetkeä ei kannata kertoa #}
+            {% set nyt_i = now().hour * 4 + now().minute // 15 %}
+            {% for v in hl %}{% if v is number and loop.index0 >= nyt_i %}
+              {% set ns.sum = ns.sum + v %}{% set ns.n = ns.n + 1 %}
+              {% if ns.min is none or v < ns.min %}{% set ns.min = v %}{% set ns.mini = loop.index0 %}{% endif %}
+              {% if ns.max is none or v > ns.max %}{% set ns.max = v %}{% set ns.maxi = loop.index0 %}{% endif %}
+            {% endif %}{% endfor %}
+            {% macro klo(i) %}{{ i // 4 }}{{ '' if i % 4 == 0 else '.' ~ '%02d' | format(i % 4 * 15) }}{% endmacro %}
+            {% macro snt(x) %}{{ (x | round(1) | string).replace('.0', '').replace('.', ',') }}{% endmacro %}
+            {# Eilinen kulutus (energia_kulutus.yaml) #}
+            {% set ek = states('sensor.sahko_eilen_kwh') %}
+            {% if ek | is_number and state_attr('sensor.sahko_eilen_kwh', 'pvm') == (now() - timedelta(days=1)).strftime('%Y-%m-%d') %}
+              Eilen sähköä kului {{ ek | float | round(0) | int }} kilowattituntia, ja se maksoi siirtoineen ja veroineen {{ '%.2f' | format(state_attr('sensor.sahko_eilen_kwh', 'eur') | float(0)) | replace('.', ',') }} euroa.
+            {% endif %}
+            {% if ns.n > 0 %}Sähkön keskihinta loppupäivänä on {{ snt(ns.sum / ns.n) }} senttiä kilowattitunnilta.
+            Halvinta se on kello {{ klo(ns.mini) }}, {{ snt(ns.min) }} senttiä, ja kalleinta kello {{ klo(ns.maxi) }}, {{ snt(ns.max) }} senttiä.
+            {% else %}Sähkö maksaa nyt {{ hinta }} senttiä kilowattitunnilta.{% endif %}
+            {# Illan halvin saunavuoro (sauna_hintailmoitus.yaml), vain jos laskettu tänään #}
+            {% set sv = states('input_text.sauna_halvin') %}
+            {% set m = sv | regex_findall('L.mmitys (\\d+):(\\d+), sauna (\\d+):(\\d+).*?([0-9.]+) €') %}
+            {% if m and states('input_datetime.sauna_paivitetty')[:10] == now().strftime('%Y-%m-%d') %}
+              {% set x = m[0] %}
+              Illan halvin saunavuoro maksaa {{ '%.2f' | format(x[4] | float) | replace('.', ',') }} euroa: lämmitys alkaa kello {{ x[0] | int }}{{ '' if x[1] == '00' else '.' ~ x[1] }}, ja saunaan pääsee kello {{ x[2] | int }}{{ '' if x[3] == '00' else '.' ~ x[3] }}.
+              {% if x[4] | float > states('input_number.sauna_kallis_raja') | float(1.5) %}Se on tavallista kalliimpi, joten saunominen kannattaa siirtää toiseen päivään, jos se sopii.{% endif %}
+            {% endif %}
+            {% if tapahtumat | count == 0 %}Kalenterissa ei ole tälle päivälle merkintöjä.
+            {% else %}Tänään kalenterissa:
+              {% for t in tapahtumat[:3] %}{{ '' if t.aika == 'Koko päivä' else 'klo ' ~ t.aika.split('–')[0] ~ ' ' }}{{ t.otsikko }}{{ '. ' }}{% endfor %}
+            {% endif %}
+            {% set akku = states('sensor.rutinoffi_akun_varaustaso') %}
+            {% if akku | is_number %}Auton akussa on {{ akku | int }} prosenttia.{% endif %}
+            {% set pk = ['ma','ti','ke','to','pe','la','su'][now().weekday()] %}
+            {% set valmis = states('input_datetime.auto_valmis_' ~ pk) %}
+            {% if is_state('input_boolean.auto_lampo_' ~ pk, 'on') and valmis not in ['unknown', 'unavailable', ''] %}
+              {% set v = today_at(valmis) %}
+              {% set alku = states('sensor.auton_esilammitys_alkaa') | as_datetime %}
+              {% set alku = alku | as_local if alku else none %}
+              {% if v > now() %}Auton aamulämmitys on asetettu, ja auto on lämmin kello {{ v.hour }}.{{ '%02d' | format(v.minute) }}{% if alku and alku.date() == now().date() and alku > now() %}. Lämmitys alkaa kello {{ alku.hour }}.{{ '%02d' | format(alku.minute) }}{% endif %}.
+              {% else %}Auton aamulämmitys oli asetettu kello {{ v.hour }}.{{ '%02d' | format(v.minute) }}, joten auto on jo lämmin.{% endif %}
+            {% else %}Autoon ei ole asetettu aamulämmitystä tälle päivälle.{% endif %}
+            {# Varoitukset vain, jos jotain on (tabletti.yaml huomiot + kameroiden akut) #}
+            {% set hu = states('sensor.tabletti_huomiot') %}
+            {% set va = namespace(l=[] if hu in ['ok', 'unknown', 'unavailable', ''] else hu.split(' | ')) %}
+            {% for k, nimi in [('etuovi', 'Etuoven'), ('autokatos', 'Autokatoksen')] %}
+              {% set ka = states('sensor.' ~ k ~ '_akku') %}
+              {% if ka | is_number and ka | int < 20 %}{% set va.l = va.l + [nimi ~ ' kameran akussa on ' ~ ka | int ~ ' prosenttia'] %}{% endif %}
+            {% endfor %}
+            {% if va.l %}Huomioitavaa: {{ va.l | join('. ') }}.{% endif %}
+
+  - alias: Herätys - aamutiedotteen nollaus
+    mode: single
+    trigger:
+      - platform: time
+        at: "00:05:00"
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.heratys_tiedote_kerrottu }

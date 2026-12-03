@@ -1,0 +1,32 @@
+# KUVAUSTILA YOUTUBE-KUVAUKSIIN
+# Tallenna: /config/packages/kuvaustila.yaml
+#
+# Kun kuvaustila on päällä (tablettinäkymä -> Turva -> Kuvaustila):
+#   * Kotona olevien nimet korvataan määrällä ("2 kotona").
+#   * Kalenterissa näkyy keksittyjä merkintöjä oikeiden sijaan
+#     (Koti-välilehti ja Kalenteri-välilehti, packages/kalenteri.yaml).
+#   * Teslan kartta ja imurin kartta piilotetaan (kodin sijainti, pohjapiirros).
+#   * Tabletin näyttö pysyy täydessä kirkkaudessa eikä mene näytönsäästäjään
+#     (packages/tabletti_naytto.yaml).
+#   * Automaattinen imurointi ei käynnisty (packages/imuri.yaml).
+#   * Laitevirheet (laite ilman yhteyttä, imurin ongelma, kamera ei vastaa) eivät näy
+#     Koti-välilehdellä. Ne näkyvät edelleen Turva-välilehden Laitteiden yhteys -kortissa.
+#   * Tabletin puheilmoitukset toimivat normaalisti, jotta niitäkin voi kuvata.
+# Kuvaustila sammuu itsestään 3 tunnin kuluttua, jos se unohtuu päälle.
+
+input_boolean:
+  kuvaustila:
+    name: Kuvaustila
+    icon: mdi:video-vintage
+
+automation:
+  - alias: Kuvaustila - sammuu itsestään 3 tunnin kuluttua
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: input_boolean.kuvaustila
+        to: "on"
+        for: "03:00:00"
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.kuvaustila }

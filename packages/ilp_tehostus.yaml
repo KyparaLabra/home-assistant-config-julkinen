@@ -1,0 +1,190 @@
+# ILMALÄMPÖPUMPUN PIKALÄMMITYS (30 min / 1 h)
+# Tallenna: /config/packages/ilp_tehostus.yaml
+#
+# Tablettinäkymän Koti-välilehdeltä: "ILP 30 min" tai "ILP 1 h".
+#   * Pumppu käynnistyy lämmitykselle asetettuun tehostuslämpöön (oletus 23 °C).
+#   * Aika lopussa (tai "Lopeta"):
+#       - jos älyohjaus ja "Käynnistä pumppu, jos se on pois päältä" ovat käytössä,
+#         pumppu jää päälle ja älyohjaus asettaa heti oman tavoitelämpönsä
+#         (KORJATTU 2026-11-12: aiemmin pumppu sammui, jos se oli pois ennen tehostusta,
+#         eikä älyohjaus käynnistänyt sitä enää uudelleen)
+#       - muuten pumppu palaa täsmälleen entiseen tilaansa: sammuu, jos se oli pois,
+#         tai palaa entiseen tilaan ja lämpötilaan.
+#   * Uusi painallus kesken tehostuksen aloittaa ajan alusta.
+#   * Älyohjaus (ilmalampopumppu_ohjaus.yaml) ei koske pumppuun tehostuksen aikana,
+#     ja se lasketaan heti uudelleen tehostuksen päätyttyä.
+#   * Ajastin jatkuu Home Assistantin uudelleenkäynnistyksen yli.
+
+timer:
+  ilp_tehostus:
+    name: ILP-pikalämmitys
+    icon: mdi:heat-pump
+    restore: true
+
+input_boolean:
+  ilp_tehostus:
+    name: ILP-pikalämmitys käynnissä
+    icon: mdi:heat-pump-outline
+  ilp_tehostus_alustettu:
+    name: ILP-pikalämmityksen oletukset asetettu
+
+input_number:
+  ilp_tehostus_lampo:
+    name: ILP-pikalämmityksen lämpötila
+    min: 18
+    max: 28
+    step: 0.5
+    mode: box
+    unit_of_measurement: °C
+    icon: mdi:thermometer-chevron-up
+
+input_text:
+  ilp_tehostus_edellinen:
+    name: ILP-tila ennen pikalämmitystä
+    max: 255
+
+script:
+  ilp_tehostus:
+    alias: ILP-pikalämmitys
+    icon: mdi:heat-pump
+    mode: restart
+    fields:
+      minuutit:
+        description: Kesto minuutteina
+        example: 30
+    sequence:
+      # Tallennetaan pumpun tila vain, jos tehostus ei ole jo käynnissä
+      # (muuten tallentuisi tehostustila eikä alkuperäinen)
+      - if:
+          - condition: state
+            entity_id: input_boolean.ilp_tehostus
+            state: "off"
+        then:
+          - action: input_text.set_value
+            target: { entity_id: input_text.ilp_tehostus_edellinen }
+            data:
+              value: >
+                {{ {'tila': states('climate.olohuone'),
+                    'lampo': state_attr('climate.olohuone', 'temperature')} | tojson }}
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.ilp_tehostus }
+      - action: climate.set_temperature
+        target: { entity_id: climate.olohuone }
+        data:
+          hvac_mode: heat
+          temperature: "{{ states('input_number.ilp_tehostus_lampo') | float(23) }}"
+      - action: timer.start
+        target: { entity_id: timer.ilp_tehostus }
+        data:
+          duration: "{{ (minuutit | int(30)) * 60 }}"
+
+  ilp_tehostus_lopeta:
+    alias: ILP-pikalämmitys lopeta
+    icon: mdi:stop-circle-outline
+    sequence:
+      - action: timer.cancel
+        target: { entity_id: timer.ilp_tehostus }
+
+automation:
+  - alias: ILP-pikalämmitys - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.ilp_tehostus_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.ilp_tehostus_lampo }
+        data: { value: 23 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.ilp_tehostus_alustettu }
+
+  # Aika loppui tai tehostus lopetettiin: pumppu takaisin entiseen tilaan
+  - alias: ILP-pikalämmitys päättyy
+    mode: queued
+    trigger:
+      - platform: event
+        event_type: timer.finished
+        event_data: { entity_id: timer.ilp_tehostus }
+      - platform: event
+        event_type: timer.cancelled
+        event_data: { entity_id: timer.ilp_tehostus }
+    condition:
+      - condition: state
+        entity_id: input_boolean.ilp_tehostus
+        state: "on"
+    action:
+      - variables:
+          ed: "{{ states('input_text.ilp_tehostus_edellinen') | from_json if states('input_text.ilp_tehostus_edellinen') not in ['', 'unknown', 'unavailable'] else {} }}"
+          tila: "{{ ed.get('tila', 'off') }}"
+          lampo: "{{ ed.get('lampo') }}"
+      # Älyohjaus jatkaa (älyohjaus + "Käynnistä pumppu, jos se on pois päältä" käytössä):
+      # pumppua ei sammuteta eikä palauteta, vaan älyohjaus asettaa tavoitteen alla.
+      # Muuten pumppu palautetaan entiseen tilaansa.
+      - if:
+          - condition: not
+            conditions:
+              - condition: and
+                conditions:
+                  - condition: state
+                    entity_id: input_boolean.ilma_seuranta
+                    state: "on"
+                  - condition: state
+                    entity_id: input_boolean.ilma_kaynnista_aina
+                    state: "on"
+        then:
+          - if:
+              - condition: template
+                value_template: "{{ tila in ['off', 'unknown', 'unavailable', ''] }}"
+            then:
+              - action: climate.turn_off
+                target: { entity_id: climate.olohuone }
+            else:
+              - if:
+                  - condition: template
+                    value_template: "{{ lampo is number }}"
+                then:
+                  - action: climate.set_temperature
+                    target: { entity_id: climate.olohuone }
+                    data:
+                      hvac_mode: "{{ tila }}"
+                      temperature: "{{ lampo }}"
+                else:
+                  - action: climate.set_hvac_mode
+                    target: { entity_id: climate.olohuone }
+                    data: { hvac_mode: "{{ tila }}" }
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.ilp_tehostus }
+      # Älyohjaus laskee tavoitteen heti uudelleen (jos käytössä)
+      - if:
+          - condition: state
+            entity_id: input_boolean.ilma_seuranta
+            state: "on"
+        then:
+          - delay: "00:00:05"
+          - action: automation.trigger
+            continue_on_error: true
+            target: { entity_id: automation.ilmalampopumppu_alyohjaus }
+            data: { skip_condition: false }
+
+  # Varmistus: jos ajastin ei ole käynnissä mutta merkintä on jäänyt päälle
+  # (esim. ajastin loppui Home Assistantin ollessa pois), palautetaan tila.
+  - alias: ILP-pikalämmitys tarkistus käynnistyksessä
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.ilp_tehostus
+        state: "on"
+    action:
+      - delay: "00:01:00"
+      - condition: state
+        entity_id: timer.ilp_tehostus
+        state: "idle"
+      - event: timer.finished
+        event_data: { entity_id: timer.ilp_tehostus }

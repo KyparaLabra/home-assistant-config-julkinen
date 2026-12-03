@@ -1,0 +1,513 @@
+# ILMALÄMPÖPUMPUN ÄLYKÄS OHJAUS (Mitsubishi / MELCloud)
+# Tallenna omaksi package-tiedostoksi: /config/packages/ilmalampopumppu_ohjaus.yaml
+#
+# Automaatio laskee 30 minuutin välein lämpötilatoiveen:
+#
+#   tavoite = perus + ulkolämpötila-korjaus + hintakorjaus + aamuboost
+#
+#   * ULKOLÄMPÖTILA: viitelämpötila on mitatun (NIBEn ulkoanturi) ja Open-Meteo-
+#     ennusteen (seuraavien tuntien keskiarvo) keskiarvo. Kun viite on alle 5 °C,
+#     tavoitetta nostetaan 0,1 °C per aste (enintään +1,5 °C). Lämpimällä säällä
+#     tavoitetta lasketaan enintään 0,5 °C.
+#   * PÖRSSISÄHKÖN HINTA: halpa vartti +0,5 °C, kallis -1,0 °C, erittäin kallis
+#     -2,0 °C. Rajat koskevat pelkkää pörssihintaa ALV:n kanssa (c/kWh), ei
+#     kokonaishintaa: siirto, vero ja marginaali ovat aina samat (n. 9,6 c/kWh), joten
+#     ne eivät kerro, onko hetki halpa vai kallis. (Muutettu 2026-11-18: aiemmin rajat
+#     12/20/30 c/kWh kokonaishinnasta, jolloin päivällä oli lähes aina -2 °C.)
+#   * AAMUBOOST: 30 min ennen heräämistä tavoite nousee +1 °C ja pysyy korotettuna
+#     60 min herätyksen jälkeen.
+#   * YÖLASKU: klo 23 alkaen tavoite on 1 °C alempi aamuboostin alkuun asti
+#     (boostin alkuhetki = herätys - 30 min). Boostin aikana yölasku ei ole voimassa.
+#   * TERMOSTAATTI (valinnainen): jos huoneen mitattu lämpötila on vähintään
+#     "sammutusraja" (oletus 0,5 °C) tavoitetta korkeampi, pumppu sammutetaan. Kun
+#     lämpötila laskee "käynnistysrajan" (oletus 0,2 °C) tavoitteen alle, pumppu
+#     käynnistetään lämmitystilaan. Väli (hystereesi, oletus 0,7 °C) estää pumppua
+#     käymästä jatkuvasti päälle ja pois. Rajat säädetään ILP:n asetusikkunassa.
+#     (Muutettu 2026-11-12: aiemmin sammutus +1,0 °C ja käynnistys tavoitteessa.) Automaatio käynnistää
+#     vain pumpun, jonka se on itse sammuttanut (ei käsin sammutettua).
+#   * NIBE-TUKI (lisätty 2026-11-25, input_boolean.ilma_nibe_tuki): NIBE F470 (poistoilma-
+#     lämpöpumppu) tekee joko lämmitystä tai käyttövettä. Pitkän käyttövesilatauksen aikana
+#     talo jää ilman NIBEn lämpöä, asteminuutit painuvat ja sähkövastus käynnistyy helposti.
+#     Siksi ILP kantaa lämmitystä silloin:
+#       - käyttövesilataus käynnissä (sensor.f470_r_3x400v_priority = Hot water): +0,5 °C
+#       - sähkövastus lämmittää taloa (vastus päällä, ei käyttövesilatausta): +1,0 °C
+#     ja hintakorjaus ei silloin laske tavoitetta (vaihtoehto on NIBE tai vastus samalla
+#     sähkön hinnalla, ja ILP:n hyötysuhde on parempi kuin vastuksen).
+#   * Lopputulos rajataan välille minimi_lampo...maksimi_lampo (19...23 °C) ja
+#     pyöristetään 0,5 asteen tarkkuuteen.
+#
+# Pumpulle lähetetään uusi lämpötila vain, jos se poikkeaa nykyisestä vähintään
+# 0,5 °C ja pumppu on lämmitystilassa (heat).
+#
+# KÄYNNISTYS (KORJATTU 2026-11-12): "Käynnistä pumppu, jos se on pois päältä"
+# (input_boolean.ilma_kaynnista_aina, oletus päällä). Kun älyohjaus on käytössä ja
+# pumppu on pois päältä (esim. pikalämmityksen jälkeen, MELCloud-katkon jälkeen tai
+# käsin sammutettuna), pumppu käynnistetään lämmitykselle tavoitelämpöön, jos huone
+# on tavoitteessa tai sen alle. Jos haluat pitää pumpun pois päältä, kytke älyohjaus
+# tai tämä valinta pois.
+# Aiemmin pumppu käynnistettiin vain, jos termostaatti oli itse sammuttanut sen, joten
+# muuten sammunut pumppu jäi pois päältä, vaikka selite näytti tavoitteen.
+# Lisäksi MELCloudin hetkellinen "unavailable"-tila ei enää nollaa termostaatin
+# sammutusmerkintää.
+#
+# Pikalämmityksen (ilp_tehostus.yaml) aikana älyohjaus ei muuta pumpun asetuksia.
+#
+# HUOM: poista tai kytke pois käytöstä aiempi "Ilmalämpöpumppu aamulämmitys"
+# -automaatio (lampopumppu.yaml), jotta ne eivät sotke toisiaan.
+#
+# ENNEN KÄYTTÖÖNOTTOA:
+#   1. Aseta input_number.ilma_perus (perus lämpötila). Herätysajat tulevat
+#      herätyspaketista (packages/heratys.yaml, sensor.heratys_tanaan). Vanhat
+#      input_datetime.ilma_herays_arki ja _vkl ovat enää vain siirtoa varten.
+#   2. Kytke input_boolean.ilma_seuranta päälle.
+#
+# Käytetyt entiteetit (variables-kohta alla):
+#   climate.olohuone, weather.koti, sensor.f470_r_3x400v_outdoor_temperature,
+#   sensor.nord_pool_fi_current_price, input_number.sahko_alv
+
+# HUONELÄMPÖ (lisätty 2026-11-12): keittiön lämpömittarin ja NIBEn huoneanturin (BT50)
+# keskiarvo, sensor.ilp_huonelampo. Keittiön mittari on ILP:n puhalluslinjassa ja
+# näyttää lämmityksen aikana liian korkeaa, joten toinen mittari tasoittaa sitä.
+# Jos jompikumpi mittari ei ole käytettävissä, käytetään toista.
+# Lisää mittareita: lisää tunnus listaan "mittarit" (molempiin kohtiin).
+# ILP:n oma anturi (sensor.olohuone_huonelampotila) jätetään tarkoituksella pois:
+# se on sisäyksikössä katon rajassa ja näyttää lämmittäessä liian korkeaa.
+template:
+  - sensor:
+      - name: ILP huonelampo
+        unique_id: ilp_huonelampo
+        unit_of_measurement: °C
+        device_class: temperature
+        state_class: measurement
+        availability: >
+          {{ ['sensor.keittio_ikea_lampomittari_lampotila', 'sensor.f470_r_3x400v_room_temperature_bt50']
+             | map('states') | select('is_number') | list | count > 0 }}
+        state: >
+          {% set mittarit = ['sensor.keittio_ikea_lampomittari_lampotila', 'sensor.f470_r_3x400v_room_temperature_bt50'] %}
+          {% set arvot = mittarit | map('states') | select('is_number') | map('float') | list %}
+          {{ ((arvot | sum) / (arvot | count)) | round(2) }}
+        attributes:
+          keittio: "{{ states('sensor.keittio_ikea_lampomittari_lampotila') }}"
+          nibe_bt50: "{{ states('sensor.f470_r_3x400v_room_temperature_bt50') }}"
+
+# KÄYNTIAIKA (lisätty 2026-11-12, ILP-välilehdelle): kuinka kauan pumppu on lämmittänyt
+sensor:
+  - platform: history_stats
+    name: ILP kayntiaika tanaan
+    unique_id: ilp_kayntiaika_tanaan
+    entity_id: climate.olohuone
+    state: heat
+    type: time
+    start: "{{ today_at() }}"
+    end: "{{ now() }}"
+  - platform: history_stats
+    name: ILP kayntiaika eilen
+    unique_id: ilp_kayntiaika_eilen
+    entity_id: climate.olohuone
+    state: heat
+    type: time
+    end: "{{ today_at() }}"
+    duration: { hours: 24 }
+  - platform: history_stats
+    name: ILP kayntiaika 7 vrk
+    unique_id: ilp_kayntiaika_7vrk
+    entity_id: climate.olohuone
+    state: heat
+    type: time
+    end: "{{ now() }}"
+    duration: { days: 7 }
+
+input_boolean:
+  ilma_seuranta:
+    name: Ilmalämpöpumpun älyohjaus käytössä
+    icon: mdi:heat-pump
+  ilma_aamuboost:
+    name: Aamun +1 °C esilämmitys käytössä
+    icon: mdi:weather-sunset-up
+  ilma_yotila:
+    name: Yölasku käytössä (klo 23 -> aamuboost)
+    icon: mdi:weather-night
+  ilma_termostaatti:
+    name: Termostaatti käytössä (sammuta kun huone liian lämmin)
+    icon: mdi:thermostat
+  ilma_sammutettu_automaatiolla:
+    name: Automaatio on sammuttanut pumpun
+    icon: mdi:power-off
+  ilma_kaynnista_aina:
+    name: Käynnistä pumppu, jos se on pois päältä
+    icon: mdi:power
+  ilma_kaynnistys_alustettu:
+    name: ILP-käynnistysvalinnan oletus asetettu
+  ilma_hystereesi_alustettu:
+    name: ILP-termostaatin rajojen oletus asetettu
+  ilma_nibe_tuki:
+    name: ILP tukee NIBEä (käyttövesilataus, vastus)
+    icon: mdi:handshake-outline
+  ilma_nibe_tuki_alustettu:
+    name: ILP:n NIBE-tuen oletus asetettu
+
+input_number:
+  ilma_sammutus_raja:
+    name: Termostaatti sammuttaa, kun huone tavoitteen yli
+    min: 0.2
+    max: 2
+    step: 0.1
+    mode: box
+    unit_of_measurement: °C
+    icon: mdi:thermometer-chevron-up
+  ilma_kaynnistys_raja:
+    name: Käynnistää, kun huone tavoitteen alle
+    min: 0
+    max: 1.5
+    step: 0.1
+    mode: box
+    unit_of_measurement: °C
+    icon: mdi:thermometer-chevron-down
+  ilma_perus:
+    name: Ilmalämpöpumpun perus lämpötila (°C)
+    min: 18
+    max: 23
+    step: 0.5
+    mode: box
+    unit_of_measurement: °C
+
+input_datetime:
+  ilma_herays_arki:
+    name: Herätys arkisin
+    has_date: false
+    has_time: true
+  ilma_herays_vkl:
+    name: Herätys viikonloppuisin
+    has_date: false
+    has_time: true
+
+input_text:
+  ilma_selite:
+    name: Ilmalämpöpumpun viimeisin laskelma
+    min: 0
+    max: 255
+
+automation:
+  # Uusi valinta päälle kerran (ei "initial", jotta oma valinta säilyy)
+  - alias: Ilmalämpöpumppu - käynnistysvalinnan oletus
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.ilma_kaynnistys_alustettu
+        state: "off"
+    action:
+      - action: input_boolean.turn_on
+        target: { entity_id: [input_boolean.ilma_kaynnista_aina, input_boolean.ilma_kaynnistys_alustettu] }
+
+  - alias: Ilmalämpöpumppu - NIBE-tuen oletus
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.ilma_nibe_tuki_alustettu
+        state: "off"
+    action:
+      - action: input_boolean.turn_on
+        target: { entity_id: [input_boolean.ilma_nibe_tuki, input_boolean.ilma_nibe_tuki_alustettu] }
+
+  - alias: Ilmalämpöpumppu - termostaatin rajojen oletus
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.ilma_hystereesi_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.ilma_sammutus_raja }
+        data: { value: 0.5 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.ilma_kaynnistys_raja }
+        data: { value: 0.2 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.ilma_hystereesi_alustettu }
+
+  - alias: Ilmalämpöpumppu älyohjaus
+    mode: single
+    max_exceeded: silent
+    trigger:
+      - platform: time_pattern
+        minutes: "/30"
+      - platform: state
+        entity_id: [input_number.ilma_perus, input_number.ilma_sammutus_raja, input_number.ilma_kaynnistys_raja]
+      - platform: state
+        entity_id: input_boolean.ilma_seuranta
+        to: "on"
+      - platform: state
+        entity_id: input_boolean.ilma_kaynnista_aina
+        to: "on"
+      # Pumppu sammui (käsin, MELCloud-katko, pikalämmityksen loppu): tarkistetaan 2 min päästä
+      - platform: state
+        entity_id: climate.olohuone
+        to: "off"
+        for: "00:02:00"
+      # Huoneen mitattu lämpötila (sama kuin huone_sensori alla): termostaatti reagoi heti
+      - platform: state
+        entity_id: sensor.ilp_huonelampo
+      # NIBE-tuki: käyttövesilataus alkaa tai päättyy, vastus käynnistyy tai sammuu
+      - platform: state
+        entity_id: [sensor.f470_r_3x400v_priority, input_boolean.ilma_nibe_tuki]
+      - platform: numeric_state
+        entity_id: sensor.nibe_lisavastus_teho
+        above: 0.1
+        for: "00:02:00"
+      - platform: numeric_state
+        entity_id: sensor.nibe_lisavastus_teho
+        below: 0.1
+        for: "00:05:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.ilma_seuranta
+        state: "on"
+      # Ei kosketa pumppuun tablettinäkymän pikalämmityksen aikana (ilp_tehostus.yaml)
+      - condition: not
+        conditions:
+          - condition: state
+            entity_id: input_boolean.ilp_tehostus
+            state: "on"
+    action:
+      - variables:
+          pumppu: climate.olohuone
+          saa: weather.koti
+          ulko_sensori: sensor.f470_r_3x400v_outdoor_temperature
+          huone_sensori: sensor.ilp_huonelampo   # keittiön ja NIBEn huoneanturin keskiarvo
+          hinta_sensori: sensor.nord_pool_fi_current_price   # pörssihinta (yksikkö tunnistetaan)
+          ennuste_tunnit: 6        # kuinka monen tunnin ennuste otetaan huomioon
+          ulko_raja: 5             # alle tämän (°C) tavoitetta nostetaan
+          ulko_kerroin: 0.1        # °C nosto per aste ulko_rajan alapuolella
+          ulko_min_korjaus: -0.5   # lämpimällä säällä enintään tämän verran alas
+          ulko_max_korjaus: 1.5    # kylmällä säällä enintään tämän verran ylös
+          halpa_raja: 5            # c/kWh (pörssihinta sis. ALV): tätä halvempi => halpa
+          kallis_raja: 15          # c/kWh: tätä kalliimpi => kallis
+          erittain_kallis_raja: 25 # c/kWh: tätä kalliimpi => erittäin kallis
+          halpa_korjaus: 0.5
+          kallis_korjaus: -1.0
+          erittain_kallis_korjaus: -2.0
+          boost_ennen_min: 30      # boost alkaa näin monta minuuttia ennen herätystä
+          boost_jalkeen_min: 60    # ja päättyy näin monta minuuttia herätyksen jälkeen
+          boost_astetta: 1.0
+          yo_alku: "23:00"         # yölasku alkaa tähän aikaan
+          yo_lasku: -2.0           # yön aikainen korjaus (°C)
+          yo_loppu_oletus: "06:00" # yölasku päättyy tähän, jos herätysaikaa ei ole asetettu
+          nibe_kv_korjaus: 0.5     # NIBEn käyttövesilatauksen aikana
+          nibe_vastus_korjaus: 1.0 # kun NIBEn sähkövastus lämmittää taloa
+          minimi_lampo: 19
+          maksimi_lampo: 23
+          muutos_raja: 0.5         # lähetetään vain, jos ero nykyiseen on vähintään tämä
+          # Hystereesi: sammuu, kun huone >= tavoite + sammutusraja;
+          # käynnistyy, kun huone <= tavoite - käynnistysraja
+          sammutus_marginaali: "{{ states('input_number.ilma_sammutus_raja') | float(0.5) }}"
+          kaynnistys_marginaali: "{{ 0 - (states('input_number.ilma_kaynnistys_raja') | float(0.2)) }}"
+          ennuste: {}              # täytetään alla, jos ennuste saadaan
+      # Tuntiennuste Open-Meteosta; jos sitä ei saada, käytetään vain mittausta
+      - action: weather.get_forecasts
+        continue_on_error: true
+        target:
+          entity_id: weather.koti
+        data:
+          type: hourly
+        response_variable: ennuste
+      - variables:
+          tulos: >
+            {# --- Ulkolämpötila: mittaus + ennusteen keskiarvo --- #}
+            {% set mitattu = states(ulko_sensori) | float(none) %}
+            {% set lista = (ennuste or {}).get(saa, {}).get('forecast', []) %}
+            {% set ns = namespace(summa=0, n=0) %}
+            {% for f in lista %}
+              {% set d = f.datetime | as_datetime | as_local %}
+              {% if now() - timedelta(hours=1) < d < now() + timedelta(hours=ennuste_tunnit) %}
+                {% set ns.summa = ns.summa + (f.temperature | float(0)) %}
+                {% set ns.n = ns.n + 1 %}
+              {% endif %}
+            {% endfor %}
+            {% set ennuste_ka = (ns.summa / ns.n) if ns.n > 0 else none %}
+            {% if mitattu is not none and ennuste_ka is not none %}
+              {% set ref = (mitattu + ennuste_ka) / 2 %}
+            {% elif mitattu is not none %}
+              {% set ref = mitattu %}
+            {% elif ennuste_ka is not none %}
+              {% set ref = ennuste_ka %}
+            {% else %}
+              {% set ref = none %}
+            {% endif %}
+            {% if ref is none %}
+              {% set ulko_k = 0 %}
+            {% else %}
+              {% set ulko_k = [[(ulko_raja - ref) * ulko_kerroin, ulko_min_korjaus] | max, ulko_max_korjaus] | min %}
+            {% endif %}
+            {# --- Pörssisähkön hinta --- #}
+            {% set raaka = states(hinta_sensori) | float(none) %}
+            {% set yks = state_attr(hinta_sensori, 'unit_of_measurement') | default('', true) %}
+            {% set alv = states('input_number.sahko_alv') | float(25.5) %}
+            {% if raaka is none %}{% set hinta = none %}
+            {% elif 'MWh' in yks %}{% set hinta = raaka / 10 * (1 + alv / 100) %}
+            {% elif yks | lower in ['c/kwh', 'snt/kwh', 'cent/kwh', 'ct/kwh'] %}{% set hinta = raaka * (1 + alv / 100) %}
+            {% else %}{% set hinta = raaka * 100 * (1 + alv / 100) %}{% endif %}
+            {% if hinta is none %}
+              {% set hinta_k = 0 %}
+            {% elif hinta >= erittain_kallis_raja %}
+              {% set hinta_k = erittain_kallis_korjaus %}
+            {% elif hinta >= kallis_raja %}
+              {% set hinta_k = kallis_korjaus %}
+            {% elif hinta <= halpa_raja %}
+              {% set hinta_k = halpa_korjaus %}
+            {% else %}
+              {% set hinta_k = 0 %}
+            {% endif %}
+            {# --- Aamuboost: 30 min ennen herätystä --- #}
+            {% set b = namespace(k=0) %}
+            {# tämän päivän herätys (packages/heratys.yaml): "HH:MM" tai "ei" #}
+            {% set herays = states('sensor.heratys_tanaan') | replace('ei', '') %}
+            {% if is_state('input_boolean.ilma_aamuboost', 'on') and herays not in ['unknown', 'unavailable', 'none', ''] %}
+              {% set w = today_at(herays) %}
+              {% if w - timedelta(minutes=boost_ennen_min) <= now() < w + timedelta(minutes=boost_jalkeen_min) %}
+                {% set b.k = boost_astetta %}
+              {% endif %}
+            {% endif %}
+            {# --- Yölasku: klo 23 -> aamuboostin alkuun --- #}
+            {% set y = namespace(k=0) %}
+            {% if is_state('input_boolean.ilma_yotila', 'on') %}
+              {% if herays not in ['unknown', 'unavailable', 'none', ''] %}
+                {% set aamu_alku = today_at(herays) - timedelta(minutes=boost_ennen_min) %}
+              {% else %}
+                {% set aamu_alku = today_at(yo_loppu_oletus) %}
+              {% endif %}
+              {% if now() >= today_at(yo_alku) or now() < aamu_alku %}
+                {% set y.k = yo_lasku %}
+              {% endif %}
+            {% endif %}
+            {# --- NIBE-tuki: käyttövesilataus tai vastus lämmittää taloa --- #}
+            {% set kv = is_state('sensor.f470_r_3x400v_priority', 'Hot water') %}
+            {% set vastus = states('sensor.nibe_lisavastus_teho') | float(0) > 0.1 %}
+            {% if not is_state('input_boolean.ilma_nibe_tuki', 'on') %}{% set nibe_k = 0 %}{% set nibe_syy = '' %}
+            {% elif vastus and not kv %}{% set nibe_k = nibe_vastus_korjaus %}{% set nibe_syy = 'vastus lämmittää' %}
+            {% elif kv %}{% set nibe_k = nibe_kv_korjaus %}{% set nibe_syy = 'käyttövesilataus' %}
+            {% else %}{% set nibe_k = 0 %}{% set nibe_syy = '' %}{% endif %}
+            {# NIBE-tuen aikana kallis hinta ei laske tavoitetta: vaihtoehto on NIBE/vastus samalla hinnalla #}
+            {% set hinta_k = [hinta_k, 0] | max if nibe_k > 0 else hinta_k %}
+            {# --- Yhteenveto --- #}
+            {% set perus = states('input_number.ilma_perus') | float(21) %}
+            {% set raaka = perus + ulko_k + hinta_k + b.k + y.k + nibe_k %}
+            {% set pyorea = ((raaka * 2) | round(0)) / 2 %}
+            {% set tavoite = [[pyorea, minimi_lampo] | max, maksimi_lampo] | min %}
+            {{ {
+              'perus': perus,
+              'ref': (ref | round(1)) if ref is not none else none,
+              'ulko_k': ulko_k | round(2),
+              'hinta': (hinta | round(1)) if hinta is not none else none,
+              'hinta_k': hinta_k,
+              'boost': b.k,
+              'yo': y.k,
+              'nibe': nibe_k,
+              'nibe_syy': nibe_syy,
+              'tavoite': tavoite
+            } }}
+          nykyinen: "{{ state_attr(pumppu, 'temperature') | float(none) }}"
+          huone: "{{ states(huone_sensori) | float(none) }}"
+      - choose:
+          # 1. TERMOSTAATTI SAMMUTUS: huone vähintään 1 °C tavoitteen yli ja pumppu käy
+          - conditions:
+              - condition: state
+                entity_id: input_boolean.ilma_termostaatti
+                state: "on"
+              - condition: state
+                entity_id: climate.olohuone
+                state: "heat"
+              - condition: template
+                value_template: >
+                  {{ huone is not none
+                     and huone >= tulos.tavoite + sammutus_marginaali }}
+            sequence:
+              - action: climate.turn_off
+                target:
+                  entity_id: climate.olohuone
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.ilma_sammutettu_automaatiolla
+          # 2. KÄYNNISTYS: pumppu pois päältä ja huone on laskenut tavoitteeseen.
+          #    a) termostaatin sammuttama pumppu, tai
+          #    b) "Käynnistä pumppu, jos se on pois päältä" on käytössä
+          - conditions:
+              - condition: or
+                conditions:
+                  - condition: and
+                    conditions:
+                      - condition: state
+                        entity_id: input_boolean.ilma_termostaatti
+                        state: "on"
+                      - condition: state
+                        entity_id: input_boolean.ilma_sammutettu_automaatiolla
+                        state: "on"
+                  - condition: state
+                    entity_id: input_boolean.ilma_kaynnista_aina
+                    state: "on"
+              - condition: state
+                entity_id: climate.olohuone
+                state: "off"
+              - condition: template
+                value_template: >
+                  {{ huone is not none
+                     and huone <= tulos.tavoite + kaynnistys_marginaali }}
+            sequence:
+              - action: climate.set_temperature
+                target:
+                  entity_id: climate.olohuone
+                data:
+                  hvac_mode: heat
+                  temperature: "{{ tulos.tavoite }}"
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.ilma_sammutettu_automaatiolla
+          # 3. Pumppu on käynnistetty käsin tai muuten, vapautetaan merkintä
+          #    (vain kun pumppu oikeasti käy: MELCloudin hetkellinen "unavailable" ei nollaa)
+          - conditions:
+              - condition: state
+                entity_id: input_boolean.ilma_sammutettu_automaatiolla
+                state: "on"
+              - condition: state
+                entity_id: climate.olohuone
+                state: [heat, cool, dry, fan_only, heat_cool, auto]
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.ilma_sammutettu_automaatiolla
+        # Muuten: lähetetään uusi tavoite vain jos pumppu on lämmitystilassa ja ero on riittävä
+        default:
+          - if:
+              - condition: state
+                entity_id: climate.olohuone
+                state: "heat"
+              - condition: template
+                value_template: >
+                  {{ nykyinen is not none
+                     and (tulos.tavoite - nykyinen) | abs >= muutos_raja }}
+            then:
+              - action: climate.set_temperature
+                target:
+                  entity_id: climate.olohuone
+                data:
+                  temperature: "{{ tulos.tavoite }}"
+      # Tallennetaan selite, josta näet miten tavoite muodostui
+      - action: input_text.set_value
+        continue_on_error: true
+        target:
+          entity_id: input_text.ilma_selite
+        data:
+          value: >
+            Tavoite {{ tulos.tavoite }} °C = perus {{ tulos.perus }}
+            + ulko {{ tulos.ulko_k }} (viite {{ tulos.ref }} °C)
+            + hinta {{ tulos.hinta_k }} (pörssi {{ tulos.hinta }} c/kWh)
+            + aamu {{ tulos.boost }} + yö {{ tulos.yo }}{% if tulos.nibe > 0 %} + NIBE {{ tulos.nibe }} ({{ tulos.nibe_syy }}){% endif %}.
+            Huone {{ huone }} °C (keittiö {{ states('sensor.keittio_ikea_lampomittari_lampotila') }}, NIBE {{ states('sensor.f470_r_3x400v_room_temperature_bt50') }}), pumppu {{ {'heat':'lämmittää','off':'pois','cool':'jäähdyttää'}.get(states('climate.olohuone'), states('climate.olohuone')) }}{% if is_state('input_boolean.ilma_sammutettu_automaatiolla', 'on') %} (sammutettu termostaatilla){% endif %}.

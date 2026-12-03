@@ -1,0 +1,250 @@
+# ROBOTTI-IMURI (Dreame X60 Ultra, integraatio Tasshack/dreame-vacuum)
+# Tallenna: /config/packages/imuri.yaml
+#
+# Toiminta:
+#   * Huonekohtainen imurointi tablettinäkymästä: script.imuri_huone (huoneen numero
+#     = Dreamen kartan huonetunnus 1, 3, 4 ... 11; nimet tulevat Dreamehome-sovelluksesta).
+#   * Imurointi valmis -> ilmoitus puhelimeen (pinta-ala ja kesto).
+#   * Imurilla ongelma (jumissa, säiliö täynnä/tyhjä, pölypussi ...) -> ilmoitus puhelimeen
+#     ja tabletin huomioihin; tabletti sanoo asian ääneen.
+#   * Huoltoa tarvitaan (harja, suodatin, anturit) -> ilmoitus puhelimeen kerran.
+#   * Valinnainen automaattinen imurointi, kun kukaan ei ole kotona (oletuksena pois):
+#     arkisin valitulla aikavälillä, enintään kerran päivässä, kun imuri on telakassa
+#     ja akku vähintään 80 %. Imuri palaa telakkaan, kun joku tulee kotiin.
+#
+# Asetukset: tablettinäkymä -> Koti -> Imuri-kortti -> Imuri-ikkuna.
+
+input_boolean:
+  imuri_poissa_automaatti:
+    name: Imuroi automaattisesti, kun kukaan ei ole kotona
+    icon: mdi:robot-vacuum
+  imuri_palaa_kotiin_tultaessa:
+    name: Imuri palaa telakkaan, kun joku tulee kotiin
+    icon: mdi:home-import-outline
+  imuri_alustettu:
+    name: Imurin oletukset asetettu
+
+input_datetime:
+  imuri_auto_alku:
+    name: Automaattinen imurointi aikaisintaan
+    has_date: false
+    has_time: true
+  imuri_auto_loppu:
+    name: Automaattinen imurointi viimeistään
+    has_date: false
+    has_time: true
+  imuri_viimeksi_auto:
+    name: Imuri viimeksi automaattisesti
+    has_date: true
+    has_time: true
+
+template:
+  - binary_sensor:
+      # Imurin todellinen virhe. Integraation oma binary_sensor.x60_ultra_problem voi olla
+      # päällä, vaikka virhettä ei ole (virhesensori "no_error"), joten ongelma päätellään
+      # virhesensorista. Pieni viive, ettei hetkellinen tila aiheuta ilmoitusta.
+      - name: Imuri ongelma
+        unique_id: imuri_ongelma
+        device_class: problem
+        icon: mdi:robot-vacuum-alert
+        delay_on: "00:00:30"
+        state: >
+          {% set e = states('sensor.x60_ultra_error') | lower | replace(' ', '_') %}
+          {{ e not in ['no_error', 'none', 'unknown', 'unavailable', '', 'ok'] }}
+
+script:
+  imuri_huone:
+    alias: Imuroi huone
+    icon: mdi:robot-vacuum
+    mode: single
+    fields:
+      huone:
+        description: Dreamen kartan huonetunnus
+        example: 3
+    sequence:
+      - action: dreame_vacuum.vacuum_clean_segment
+        target: { entity_id: vacuum.x60_ultra }
+        data:
+          segments: "{{ [huone | int] }}"
+
+automation:
+  - alias: Imuri - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.imuri_alustettu
+        state: "off"
+    action:
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.imuri_auto_alku }
+        data: { time: "09:00:00" }
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.imuri_auto_loppu }
+        data: { time: "16:00:00" }
+      - action: input_boolean.turn_on
+        target: { entity_id: [input_boolean.imuri_palaa_kotiin_tultaessa, input_boolean.imuri_alustettu] }
+
+  # Imurointi valmis: imuri oli imuroimassa ja on nyt palannut telakkaan
+  - alias: Imuri - imurointi valmis
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: vacuum.x60_ultra
+        from: [cleaning, returning]
+        to: docked
+    condition:
+      # vain jos siivottiin oikeasti (ei pelkkä telakkaan paluu)
+      - condition: template
+        value_template: "{{ states('sensor.x60_ultra_cleaned_area') | float(0) > 0 }}"
+    action:
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: "Imurointi valmis"
+          message: >
+            Imuroitu {{ states('sensor.x60_ultra_cleaned_area') | float(0) | round(0) | int }} m²
+            {{ states('sensor.x60_ultra_cleaning_time') | int(0) }} minuutissa.
+            Akku {{ states('sensor.x60_ultra_battery_level') | int(0) }} %.
+          data: { tag: imuri_valmis }
+
+  # Ongelma: jumissa, säiliöt, pölypussi tms.
+  - alias: Imuri - ongelma
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.imuri_ongelma
+        to: "on"
+    action:
+      - variables:
+          virhe: >
+            {% set e = states('sensor.x60_ultra_error') %}
+            {{ e if e not in ['unknown', 'unavailable', 'no_error', 'none', ''] else 'tarkista imuri' }}
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: "Imurilla on ongelma"
+          message: "{{ virhe }} ({{ state_attr('vacuum.x60_ultra', 'friendly_name') }}, {{ states('sensor.x60_ultra_current_room') }})"
+          data:
+            tag: imuri_ongelma
+            priority: high
+            url: "/dashboard-tabletti/koti#imuri"
+      - action: script.tabletti_puhu
+        continue_on_error: true
+        data:
+          viesti: "Huomio. Robotti-imurilla on ongelma."
+
+  - alias: Imuri - ongelma poistunut
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.imuri_ongelma
+        from: "on"
+        to: "off"
+    action:
+      - action: notify.tomi
+        continue_on_error: true
+        data: { message: clear_notification, data: { tag: imuri_ongelma } }
+
+  # Huolto: jokin kulutusosa vaihdettava tai puhdistettava
+  - alias: Imuri - huoltoa tarvitaan
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.x60_ultra_maintenance
+        to: "on"
+    action:
+      - variables:
+          osat: >
+            {% set o = {'sensor.x60_ultra_main_brush_left': 'pääharja',
+                        'sensor.x60_ultra_side_brush_left': 'sivuharja',
+                        'sensor.x60_ultra_filter_left': 'suodatin',
+                        'sensor.x60_ultra_sensor_dirty_left': 'anturit',
+                        'sensor.x60_ultra_wheel_dirty_left': 'pyörät'} %}
+            {% set ns = namespace(l=[]) %}
+            {% for e, nimi in o.items() if states(e) | is_number and states(e) | float <= 10 %}
+              {% set ns.l = ns.l + [nimi ~ ' ' ~ (states(e) | int) ~ ' %'] %}
+            {% endfor %}
+            {{ ns.l | join(', ') if ns.l else 'katso kulutusosat Imuri-ikkunasta' }}
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: "Imuri tarvitsee huoltoa"
+          message: "{{ osat }}"
+          data: { tag: imuri_huolto }
+
+  # Automaattinen imurointi, kun kukaan ei ole kotona
+  - alias: Imuri - imuroi kun kukaan ei ole kotona
+    mode: single
+    trigger:
+      - platform: numeric_state
+        entity_id: zone.home
+        below: 1
+        for: "00:10:00"
+      - platform: time
+        at: input_datetime.imuri_auto_alku
+    condition:
+      - condition: state
+        entity_id: input_boolean.imuri_poissa_automaatti
+        state: "on"
+      - condition: numeric_state
+        entity_id: zone.home
+        below: 1
+      - condition: time
+        after: input_datetime.imuri_auto_alku
+        before: input_datetime.imuri_auto_loppu
+        weekday: [mon, tue, wed, thu, fri]
+      - condition: state
+        entity_id: vacuum.x60_ultra
+        state: docked
+      - condition: numeric_state
+        entity_id: sensor.x60_ultra_battery_level
+        above: 79
+      # enintään kerran päivässä
+      - condition: template
+        value_template: >
+          {{ state_attr('input_datetime.imuri_viimeksi_auto', 'timestamp') | float(0) < today_at().timestamp() }}
+      # ei imuroida kuvaustilassa (packages/kuvaustila.yaml)
+      - condition: state
+        entity_id: input_boolean.kuvaustila
+        state: "off"
+      # ei imuroida, jos lomamoodi on päällä (talo tyhjillään)
+      - condition: state
+        entity_id: input_boolean.lomamoodi
+        state: "off"
+    action:
+      - action: vacuum.start
+        target: { entity_id: vacuum.x60_ultra }
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.imuri_viimeksi_auto }
+        data: { datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}" }
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: "Imuri aloitti"
+          message: "Kukaan ei ole kotona, joten imuri aloitti imuroinnin."
+          data: { tag: imuri_valmis }
+
+  # Joku tuli kotiin kesken imuroinnin: imuri telakkaan
+  - alias: Imuri - telakkaan kun joku tulee kotiin
+    mode: single
+    trigger:
+      - platform: numeric_state
+        entity_id: zone.home
+        above: 0
+    condition:
+      - condition: state
+        entity_id: input_boolean.imuri_palaa_kotiin_tultaessa
+        state: "on"
+      - condition: state
+        entity_id: vacuum.x60_ultra
+        state: cleaning
+      # vain automaattisesti aloitettu imurointi (tänään alle 3 h sitten)
+      - condition: template
+        value_template: >
+          {{ now().timestamp() - state_attr('input_datetime.imuri_viimeksi_auto', 'timestamp') | float(0) < 3 * 3600 }}
+    action:
+      - action: vacuum.return_to_base
+        target: { entity_id: vacuum.x60_ultra }

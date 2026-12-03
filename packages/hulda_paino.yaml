@@ -1,0 +1,138 @@
+# HULDAN PAINONSEURANTA (koiranpentu, syntynyt 9.9.2026)
+# Tallenna: /config/packages/hulda_paino.yaml
+#
+# Paino kirjataan tabletin Hulda-välilehdeltä: paino (kg) ja päivämäärä (oletuksena tämä päivä)
+# -> "Kirjaa paino". Saman päivän uusi kirjaus korvaa vanhan, ja "Poista valitun päivän punnitus"
+# poistaa virheellisen rivin.
+#
+#   sensor.hulda_paino   tila = viimeisin paino (kg), pitkäaikaiset tilastot tallentuvat
+#     loki        [{pvm, kg}] päivämäärän mukaan (säilyy uudelleenkäynnistyksissä)
+#     syntynyt    2026-09-09
+#
+# Muistutus: punnitus kerran viikossa sunnuntaisin. Jos sunnuntaina ei ole vielä punnittu
+# (tai edellisestä punnituksesta on yli 7 vrk), Koti-sivun huomioissa näkyy "Huldan punnitus".
+# Kuukausisynttärit: joka kuun 9. päivä klo 9 tabletti kertoo, kuinka vanha Hulda on.
+
+input_number:
+  hulda_paino:
+    name: Huldan paino
+    min: 0
+    max: 60
+    step: 0.01
+    unit_of_measurement: kg
+    mode: box
+    icon: mdi:scale
+
+input_datetime:
+  hulda_punnituspaiva:
+    name: Punnituspäivä
+    has_date: true
+    has_time: false
+
+template:
+  - triggers:
+      # Vain kirjaukset päivittävät listan. Käynnistyksessä anturi palauttaa edellisen tilansa
+      # (ei käynnistystriggeriä, joka voisi kirjoittaa listan yli ennen palautusta).
+      - trigger: event
+        event_type: hulda_paino
+        id: kirjaa
+    actions:
+      - variables:
+          syntynyt: "2026-09-09"
+          loki: >
+            {# Edellinen lista luetaan tilakoneesta (this ei ole käytettävissä actions-osassa).
+               Jos listaa ei ole (ensimmäinen kerta), pohjana ovat tunnetut punnitukset. #}
+            {% set vanha = state_attr('sensor.hulda_paino', 'loki') %}
+            {% set vanha = vanha if vanha is iterable and vanha is not string and vanha | count > 0
+                           else [{'pvm': '2026-11-15', 'kg': 1.85}, {'pvm': '2026-11-22', 'kg': 2.0}] %}
+            {% if trigger.id == 'kirjaa' and trigger.event.data.get('pvm') %}
+              {% set p = trigger.event.data.pvm | string %}
+              {% set l = vanha | rejectattr('pvm', 'eq', p) | list %}
+              {% if not trigger.event.data.get('poista', false) and trigger.event.data.get('kg', 0) | float(0) > 0 %}
+                {% set l = l + [{'pvm': p, 'kg': trigger.event.data.kg | float | round(2)}] %}
+              {% endif %}
+              {{ l | sort(attribute='pvm') | list }}
+            {% else %}
+              {{ vanha | sort(attribute='pvm') | list }}
+            {% endif %}
+    sensor:
+      - name: Hulda paino
+        unique_id: hulda_paino
+        icon: mdi:dog-side
+        unit_of_measurement: kg
+        device_class: weight
+        state_class: measurement
+        state: "{{ loki[-1].kg if loki else none }}"
+        attributes:
+          syntynyt: "{{ syntynyt }}"
+          loki: "{{ loki }}"
+
+script:
+  hulda_kirjaa_paino:
+    alias: Hulda - kirjaa paino
+    icon: mdi:scale
+    sequence:
+      - condition: template
+        value_template: "{{ states('input_number.hulda_paino') | float(0) > 0 }}"
+      - event: hulda_paino
+        event_data:
+          pvm: "{{ states('input_datetime.hulda_punnituspaiva') }}"
+          kg: "{{ states('input_number.hulda_paino') | float(0) }}"
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.hulda_punnituspaiva }
+        data: { date: "{{ now().date() }}" }
+
+  hulda_poista_paino:
+    alias: Hulda - poista valitun päivän punnitus
+    icon: mdi:delete-outline
+    sequence:
+      - event: hulda_paino
+        event_data:
+          pvm: "{{ states('input_datetime.hulda_punnituspaiva') }}"
+          poista: true
+
+automation:
+  # Punnituspäivä on aina oletuksena kuluva päivä; painokenttään viimeisin paino valmiiksi
+  - alias: Hulda - punnituspäivä tähän päivään
+    mode: single
+    triggers:
+      - trigger: time
+        at: "00:00:05"
+      - trigger: homeassistant
+        event: start
+    actions:
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.hulda_punnituspaiva }
+        data: { date: "{{ now().date() }}" }
+      - delay: "00:00:10"
+      - if:
+          - condition: template
+            value_template: "{{ states('sensor.hulda_paino') | is_number and states('input_number.hulda_paino') | float(0) == 0 }}"
+        then:
+          - action: input_number.set_value
+            target: { entity_id: input_number.hulda_paino }
+            data: { value: "{{ states('sensor.hulda_paino') | float }}" }
+
+  # Kuukausisynttärit ja synttärit
+  - alias: Hulda - kuukausisynttärit
+    mode: single
+    triggers:
+      - trigger: time
+        at: "09:00:00"
+    conditions:
+      - condition: template
+        value_template: "{{ now().day == 9 }}"
+      - condition: state
+        entity_id: input_boolean.kuvaustila
+        state: "off"
+    actions:
+      - variables:
+          kk: "{{ (now().year - 2026) * 12 + now().month - 9 }}"
+          v: "{{ kk | int // 12 }}"
+          teksti: >
+            {% if kk | int % 12 == 0 %}Hyvää syntymäpäivää Hulda! Hulda täyttää tänään {{ v }} {{ 'vuoden' if v | int == 1 else 'vuotta' }}.
+            {% else %}Hulda täyttää tänään {{ kk }} kuukautta!{% endif %}
+      - condition: template
+        value_template: "{{ kk | int > 0 }}"
+      - action: script.tabletti_puhu
+        data: { viesti: "{{ teksti | trim }}" }

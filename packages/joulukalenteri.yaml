@@ -1,0 +1,200 @@
+# JOULUKALENTERI (tablettinäkymä -> Joulukalenteri, Koti-välilehden joulumerkinnästä)
+# Tallenna: /config/packages/joulukalenteri.yaml
+# Tämä tiedosto on tehty ohjelmallisesti (runot ja järjestys samassa paikassa); muutokset Claudelle.
+#
+# Toiminta:
+#   * 24 luukkua sekaisin. Luukun voi avata sen päivänä tai myöhemmin; tulevat ovat lukossa.
+#   * Avatessa näkyy kuva ja runo, ja tabletti lukee runon ääneen.
+#   * Avaukset muistetaan (input_boolean.joulukalenteri_luukku_1...24) ja nollataan 1.12. klo 00.00.
+#   * sensor.joulukalenteri_paiva = päivä, jonka luukku on "tänään" (0 = ei joulukuu).
+#   * Testitila: input_boolean.joulukalenteri_testi + input_number.joulukalenteri_testipaiva
+#     (leikitään, että on joulukuun N. päivä). Testitila sammuu itsestään 1.12.
+# Kuvat: /config/www/joulukalenteri/01.png ... 24.png
+
+input_boolean:
+  joulukalenteri_testi:
+    name: Joulukalenterin testitila
+    icon: mdi:flask-outline
+  joulukalenteri_alustettu:
+    name: Joulukalenterin oletukset asetettu
+  joulukalenteri_luukku_1:
+    name: Joulukalenteri luukku 1
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_2:
+    name: Joulukalenteri luukku 2
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_3:
+    name: Joulukalenteri luukku 3
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_4:
+    name: Joulukalenteri luukku 4
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_5:
+    name: Joulukalenteri luukku 5
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_6:
+    name: Joulukalenteri luukku 6
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_7:
+    name: Joulukalenteri luukku 7
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_8:
+    name: Joulukalenteri luukku 8
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_9:
+    name: Joulukalenteri luukku 9
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_10:
+    name: Joulukalenteri luukku 10
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_11:
+    name: Joulukalenteri luukku 11
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_12:
+    name: Joulukalenteri luukku 12
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_13:
+    name: Joulukalenteri luukku 13
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_14:
+    name: Joulukalenteri luukku 14
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_15:
+    name: Joulukalenteri luukku 15
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_16:
+    name: Joulukalenteri luukku 16
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_17:
+    name: Joulukalenteri luukku 17
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_18:
+    name: Joulukalenteri luukku 18
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_19:
+    name: Joulukalenteri luukku 19
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_20:
+    name: Joulukalenteri luukku 20
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_21:
+    name: Joulukalenteri luukku 21
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_22:
+    name: Joulukalenteri luukku 22
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_23:
+    name: Joulukalenteri luukku 23
+    icon: mdi:gift-outline
+  joulukalenteri_luukku_24:
+    name: Joulukalenteri luukku 24
+    icon: mdi:gift-outline
+
+input_number:
+  joulukalenteri_testipaiva:
+    name: Testipäivä (joulukuu)
+    min: 1
+    max: 24
+    step: 1
+    mode: slider
+    icon: mdi:calendar-today
+
+template:
+  - sensor:
+      - name: Joulukalenteri paiva
+        unique_id: joulukalenteri_paiva
+        icon: mdi:pine-tree
+        state: >
+          {% if is_state('input_boolean.joulukalenteri_testi', 'on') %}{{ states('input_number.joulukalenteri_testipaiva') | int(1) }}
+          {%- elif now().month == 12 %}{{ [now().day, 24] | min }}
+          {%- else %}0{% endif %}
+      - name: Joulukalenteri avattu
+        unique_id: joulukalenteri_avattu
+        icon: mdi:gift-open-outline
+        unit_of_measurement: luukkua
+        state: >
+          {{ expand(['input_boolean.joulukalenteri_luukku_1', 'input_boolean.joulukalenteri_luukku_2', 'input_boolean.joulukalenteri_luukku_3', 'input_boolean.joulukalenteri_luukku_4', 'input_boolean.joulukalenteri_luukku_5', 'input_boolean.joulukalenteri_luukku_6', 'input_boolean.joulukalenteri_luukku_7', 'input_boolean.joulukalenteri_luukku_8', 'input_boolean.joulukalenteri_luukku_9', 'input_boolean.joulukalenteri_luukku_10', 'input_boolean.joulukalenteri_luukku_11', 'input_boolean.joulukalenteri_luukku_12', 'input_boolean.joulukalenteri_luukku_13', 'input_boolean.joulukalenteri_luukku_14', 'input_boolean.joulukalenteri_luukku_15', 'input_boolean.joulukalenteri_luukku_16', 'input_boolean.joulukalenteri_luukku_17', 'input_boolean.joulukalenteri_luukku_18', 'input_boolean.joulukalenteri_luukku_19', 'input_boolean.joulukalenteri_luukku_20', 'input_boolean.joulukalenteri_luukku_21', 'input_boolean.joulukalenteri_luukku_22', 'input_boolean.joulukalenteri_luukku_23', 'input_boolean.joulukalenteri_luukku_24']) | selectattr('state', 'eq', 'on') | list | count }}
+
+script:
+  joulukalenteri_avaa:
+    alias: Joulukalenteri - avaa luukku
+    icon: mdi:gift-open-outline
+    mode: queued
+    fields:
+      paiva:
+        description: Luukun numero 1-24
+        example: 14
+    sequence:
+      - variables:
+          d: "{{ paiva | int(0) }}"
+          runot:
+            1: "Luukku 1. Tähti. Luukku yksi, tähti syttyy, pimeys jo hiukan väistyy. Joulu saapuu hiljalleen, askel kerrallaan kuin hiutaleet."
+            2: "Luukku 2. Kuusi. Metsän kuusi seisoo vakaana, lumi oksillaan se nukkuu. Kohta tupaan tuoksu tulee, kun se olohuoneessa kukkuu."
+            3: "Luukku 3. Lumiukko. Pihalla on lumiukko, porkkananenä, hattu päässä. Ei se valita pakkasesta, se on onnellisin tässä säässä."
+            4: "Luukku 4. Kynttilä. Pieni liekki pöydällä, lepattaa niin lempeästi. Ilta pitkä, mieli kevyt, kun valo palaa hiljaa, hellästi."
+            5: "Luukku 5. Piparkakut. Piparkakut uunissa, tuoksu leijuu koko taloon. Kun ne jäähtyy pellillä, moni käy vain vähän maistamaan."
+            6: "Luukku 6. Lumihiutale. Taivaalta leijuu hiutale, ei toista samanlaista. Se laskeutuu kämmenelle, ja sulaa kuin pieni taika."
+            7: "Luukku 7. Tonttu. Tonttu kurkkii ikkunasta, punainen lakki vinossa. Kiltteyttä se kirjaa ylös, muista hymyillä kotona."
+            8: "Luukku 8. Paketti. Paperi kahisee ja rusetti on suuri, joku kurkkii kulman alta juuri. Ei vielä, kuuluu ääni keittiöstä, lahja aukeaa vasta jouluyöstä."
+            9: "Luukku 9. Joulupallo. Kiiltävä pallo oksalla, peilaa koko huoneen. Siinä näkyy hassu naama, se olet sinä, kurkkaa uudelleen."
+            10: "Luukku 10. Revontulet. Pohjoisen taivas leimahtaa, vihreä nauha tanssii. Revontulet kuiskaa hiljaa: talvi tuo valon kanssaan."
+            11: "Luukku 11. Talo lumessa. Pieni talo lumen keskellä, ikkunoista hehkuu valo. Tekoälykin hiljaa toivoo: hyvää joulua, koko talo."
+            12: "Luukku 12. Kulkunen. Kilisee ja kalisee, rekikello kaukaa. Joku saapuu tunturilta, korvat höröllä, kuuntele vaan."
+            13: "Luukku 13. Villasukat. Villasukat jalassa, lämpimät ja vähän suuret. Varpaat kiittää, mieli lepää, joulun ilot pienet, juuri nuo."
+            14: "Luukku 14. Kaakao. Kuuma kaakao, vaahtoa päällä, ulkona tuiskuaa talvisäällä. Kädet lämpenee mukin ympärillä, ja hymy viipyy huulilla pitkällä."
+            15: "Luukku 15. Poro. Poro seisoo tunturilla, huurre sarvissa, lunta karvoilla. Se tuntee tiet jo pimeässäkin, joulun matka jatkuu varmasti."
+            16: "Luukku 16. Riisipuuro. Riisipuuro höyryää, kaneli ja sokeri päällä. Jos löydät mantelin kulhosta, onni seuraa koko vuoden täällä."
+            17: "Luukku 17. Kypärä ja tupsu. Keltainen kypärä, tupsu päällä, tänään rakennetaan joulun säällä. Ei ruuveja, ei koodirivejä, vain pipareita ja hyviä ystäviä."
+            18: "Luukku 18. Kranssi. Kranssi ovessa toivottaa: tervetuloa, tule vaan. Pakkanen jää kynnykselle, sisällä joulu odottaa."
+            19: "Luukku 19. Joulusauna. Joulusauna, löylyn henkäys, koivuvasta tuoksahtaa. Kiuas lämpes halvalla sähköllä, koti tiesi, milloin kannattaa."
+            20: "Luukku 20. Imuritonttu. Imuri sai tonttulakin, kiertää kuusta hyräillen. Neulaset se nappaa talteen, siivoustonttu, tiedän sen."
+            21: "Luukku 21. Karkkikeppi. Karkkikeppi raidallinen, makea kuin hymy pienen. Kuusen oksaan sen ripustan, jos vain maltan olla maistamatta."
+            22: "Luukku 22. Lyhty. Lyhty loistaa portin pielessä, valo kimaltaa hangen kiteissä. Se näyttää tien jokaiselle, matkalla kotiin joulun vieraaksi."
+            23: "Luukku 23. Kelkkamäki. Kelkka kiitää mäkeä alas, lumi pöllyää ja nauru soi. Vielä yksi yö ja sitten, joulu ovelle koputtaa voi."
+            24: "Luukku 24. Hyvää joulua. Kaikki luukut avattu on, joulun rauha saapuu nyt. Lämpöä ja hyvää mieltä, hyvää joulua, koko koti!"
+      - condition: template
+        value_template: "{{ 1 <= d <= states('sensor.joulukalenteri_paiva') | int(0) }}"
+      - action: input_boolean.turn_on
+        target:
+          entity_id: "input_boolean.joulukalenteri_luukku_{{ d }}"
+      - action: script.tabletti_puhu
+        continue_on_error: true
+        data:
+          viesti: "{{ runot[d] }}"
+
+  joulukalenteri_nollaa:
+    alias: Joulukalenteri - sulje kaikki luukut
+    icon: mdi:gift-outline
+    sequence:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: [input_boolean.joulukalenteri_luukku_1, input_boolean.joulukalenteri_luukku_2, input_boolean.joulukalenteri_luukku_3, input_boolean.joulukalenteri_luukku_4, input_boolean.joulukalenteri_luukku_5, input_boolean.joulukalenteri_luukku_6, input_boolean.joulukalenteri_luukku_7, input_boolean.joulukalenteri_luukku_8, input_boolean.joulukalenteri_luukku_9, input_boolean.joulukalenteri_luukku_10, input_boolean.joulukalenteri_luukku_11, input_boolean.joulukalenteri_luukku_12, input_boolean.joulukalenteri_luukku_13, input_boolean.joulukalenteri_luukku_14, input_boolean.joulukalenteri_luukku_15, input_boolean.joulukalenteri_luukku_16, input_boolean.joulukalenteri_luukku_17, input_boolean.joulukalenteri_luukku_18, input_boolean.joulukalenteri_luukku_19, input_boolean.joulukalenteri_luukku_20, input_boolean.joulukalenteri_luukku_21, input_boolean.joulukalenteri_luukku_22, input_boolean.joulukalenteri_luukku_23, input_boolean.joulukalenteri_luukku_24]
+
+automation:
+  # Ensimmäisellä kerralla testitila päälle päivälle 14, jotta kalenteria voi kokeilla heti
+  - alias: Joulukalenteri - oletukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.joulukalenteri_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.joulukalenteri_testipaiva }
+        data: { value: 14 }
+      - action: input_boolean.turn_on
+        target: { entity_id: [input_boolean.joulukalenteri_testi, input_boolean.joulukalenteri_alustettu] }
+
+  # Joulukuun alussa: testitila pois ja kaikki luukut kiinni
+  - alias: Joulukalenteri - joulukuu alkaa
+    mode: single
+    trigger:
+      - platform: template
+        value_template: "{{ now().month == 12 and now().day == 1 }}"
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.joulukalenteri_testi }
+      - action: script.joulukalenteri_nollaa

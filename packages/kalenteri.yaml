@@ -1,0 +1,126 @@
+# YHTEINEN GOOGLE-KALENTERI TABLETILLE
+# Tallenna: /config/packages/kalenteri.yaml
+#
+# Hakee kalenterin merkinnät tältä ja huomiselta päivältä 15 min välein
+# Koti-välilehteä varten (sensor.tabletti_kalenteri), sekä kalenterinäkymän
+# valinnan (kuukausi / viikko) Kalenteri-välilehdelle.
+#
+# Kalenteri: calendar.yhteinen. Sama nimi myös dashboards/tabletti.yaml (&kalenteri).
+
+input_select:
+  tabletti_kalenterinakyma:
+    name: Kalenterinäkymä
+    icon: mdi:calendar-month
+    options:
+      - Kuukausi
+      - Viikko
+
+template:
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+      - trigger: homeassistant
+        event: start
+      - trigger: time
+        at: "00:00:30"
+      # Kuvaustila päälle/pois: oikeat merkinnät vaihtuvat keksittyihin ja takaisin
+      - trigger: state
+        entity_id: input_boolean.kuvaustila
+    actions:
+      - variables:
+          vastaus: {}
+      - action: calendar.get_events
+        continue_on_error: true
+        target:
+          entity_id: calendar.yhteinen
+        data:
+          start_date_time: "{{ today_at().isoformat() }}"
+          end_date_time: "{{ (today_at() + timedelta(days=2)).isoformat() }}"
+        response_variable: vastaus
+      - variables:
+          # Kuvaustilassa (packages/kuvaustila.yaml) näytetään keksityt merkinnät oikeiden sijaan
+          tapahtumat: >
+            {% if is_state('input_boolean.kuvaustila', 'on') %}
+              {% set d0 = today_at() %}{% set d1 = d0 + timedelta(days=1) %}{% set d2 = d0 + timedelta(days=2) %}
+              {{ [
+                {'start': d0.date() | string, 'end': d1.date() | string, 'summary': 'Roskapäivä'},
+                {'start': (d0 + timedelta(hours=17)).isoformat(), 'end': (d0 + timedelta(hours=18)).isoformat(), 'summary': 'Sählyvuoro', 'location': 'Liikuntahalli'},
+                {'start': (d0 + timedelta(hours=19, minutes=30)).isoformat(), 'end': (d0 + timedelta(hours=21)).isoformat(), 'summary': 'Saunailta'},
+                {'start': (d1 + timedelta(hours=9)).isoformat(), 'end': (d1 + timedelta(hours=9, minutes=45)).isoformat(), 'summary': 'Hammaslääkäri'},
+                {'start': (d1 + timedelta(hours=18)).isoformat(), 'end': (d1 + timedelta(hours=19, minutes=30)).isoformat(), 'summary': 'Kuoroharjoitukset', 'location': 'Seurakuntatalo'}
+              ] }}
+            {% else %}
+              {{ (vastaus or {}).get('calendar.yhteinen', {}).get('events', []) }}
+            {% endif %}
+    sensor:
+      - name: Tabletti kalenteri
+        unique_id: tabletti_kalenteri
+        icon: mdi:calendar-today
+        # Tila = tämän ja huomisen merkintöjen määrä yhteensä
+        state: "{{ tapahtumat | count }}"
+        attributes:
+          # Listat muotoa [{'aika': '18.00–19.30', 'otsikko': ..., 'paikka': ...}, ...]
+          tanaan: >
+            {% set paiva = 0 %}
+            {% set alku_pv = today_at() + timedelta(days=paiva) %}
+            {% set loppu_pv = alku_pv + timedelta(days=1) %}
+            {% set ns = namespace(l=[]) %}
+            {% for e in tapahtumat %}
+              {% set koko_paiva = e.start | length == 10 %}
+              {% if koko_paiva %}
+                {% set s = today_at().replace(year=(e.start[:4] | int), month=(e.start[5:7] | int), day=(e.start[8:10] | int)) %}
+                {% set t = today_at().replace(year=(e.end[:4] | int), month=(e.end[5:7] | int), day=(e.end[8:10] | int)) %}
+              {% else %}
+                {% set s = e.start | as_datetime | as_local %}
+                {% set t = e.end | as_datetime | as_local %}
+              {% endif %}
+              {% if s < loppu_pv and t > alku_pv %}
+                {% if koko_paiva %}
+                  {% set aika = 'Koko päivä' %}
+                {% elif s < alku_pv and t > loppu_pv %}
+                  {% set aika = 'Koko päivä' %}
+                {% elif s < alku_pv %}
+                  {% set aika = '– ' ~ t.strftime('%-H.%M') %}
+                {% elif t > loppu_pv %}
+                  {% set aika = s.strftime('%-H.%M') ~ ' –' %}
+                {% else %}
+                  {% set aika = s.strftime('%-H.%M') ~ '–' ~ t.strftime('%-H.%M') %}
+                {% endif %}
+                {% set ns.l = ns.l + [{'aika': aika, 'otsikko': e.summary | default('(ei otsikkoa)', true),
+                                       'paikka': e.location | default('', true), 'jarjestys': 0 if aika == 'Koko päivä' else 1,
+                                       'alku': s.isoformat()}] %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.l | sort(attribute='alku') | sort(attribute='jarjestys') | list }}
+          huomenna: >
+            {% set paiva = 1 %}
+            {% set alku_pv = today_at() + timedelta(days=paiva) %}
+            {% set loppu_pv = alku_pv + timedelta(days=1) %}
+            {% set ns = namespace(l=[]) %}
+            {% for e in tapahtumat %}
+              {% set koko_paiva = e.start | length == 10 %}
+              {% if koko_paiva %}
+                {% set s = today_at().replace(year=(e.start[:4] | int), month=(e.start[5:7] | int), day=(e.start[8:10] | int)) %}
+                {% set t = today_at().replace(year=(e.end[:4] | int), month=(e.end[5:7] | int), day=(e.end[8:10] | int)) %}
+              {% else %}
+                {% set s = e.start | as_datetime | as_local %}
+                {% set t = e.end | as_datetime | as_local %}
+              {% endif %}
+              {% if s < loppu_pv and t > alku_pv %}
+                {% if koko_paiva %}
+                  {% set aika = 'Koko päivä' %}
+                {% elif s < alku_pv and t > loppu_pv %}
+                  {% set aika = 'Koko päivä' %}
+                {% elif s < alku_pv %}
+                  {% set aika = '– ' ~ t.strftime('%-H.%M') %}
+                {% elif t > loppu_pv %}
+                  {% set aika = s.strftime('%-H.%M') ~ ' –' %}
+                {% else %}
+                  {% set aika = s.strftime('%-H.%M') ~ '–' ~ t.strftime('%-H.%M') %}
+                {% endif %}
+                {% set ns.l = ns.l + [{'aika': aika, 'otsikko': e.summary | default('(ei otsikkoa)', true),
+                                       'paikka': e.location | default('', true), 'jarjestys': 0 if aika == 'Koko päivä' else 1,
+                                       'alku': s.isoformat()}] %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.l | sort(attribute='alku') | sort(attribute='jarjestys') | list }}

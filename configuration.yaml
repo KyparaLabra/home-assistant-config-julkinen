@@ -1,0 +1,38 @@
+
+# Loads default set of integrations. Do not remove.
+default_config:
+
+# Load frontend themes from the themes folder
+frontend:
+  themes: !include_dir_merge_named themes
+
+automation: !include automations.yaml
+
+# Skriptit ja muut asiat määritellään packages-kansiossa.
+# Tyhjä "scene:" pidetään varmuuden vuoksi: makuuhuone_kytkimet käyttää scene.create-palvelua.
+scene:
+
+homeassistant:
+  packages: !include_dir_named packages
+  # kamerakuvat (packages/kamerat.yaml) tallennetaan /media/kamerat-kansioon
+  allowlist_external_dirs:
+    - /media
+
+# Tablettinäkymä (YAML-tilassa, versionhallinnassa: dashboards/tabletti.yaml)
+lovelace:
+  dashboards:
+    dashboard-tabletti:
+      mode: yaml
+      title: Tabletti
+      icon: mdi:tablet
+      show_in_sidebar: true
+      require_admin: false
+      filename: dashboards/tabletti.yaml
+    # Puhelinnäkymä (dashboards/puhelin.yaml): sama molempiin puhelimiin
+    dashboard-puhelin:
+      mode: yaml
+      title: Puhelin
+      icon: mdi:cellphone
+      show_in_sidebar: true
+      require_admin: false
+      filename: dashboards/puhelin.yaml

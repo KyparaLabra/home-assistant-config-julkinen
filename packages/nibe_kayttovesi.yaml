@@ -1,0 +1,208 @@
+# KÄYTTÖVEDEN LÄMPÖTILAN NOPEAN LASKUN HÄLYTYS (NIBE F470, BT7 käyttövesi yläosa)
+# Tallenna: /config/packages/nibe_kayttovesi.yaml
+#
+# Idea: jos käyttövesi jäähtyy selvästi tavallista nopeammin (esim. vuoto, auki
+# jäänyt hana tai suihku), siitä hälytetään.
+#   Lasku = korkein lämpötila valitulla aikavälillä - nykyinen lämpötila.
+#   Hälytys, kun lasku on vähintään raja-arvon verran (oletus 8 °C / 30 min)
+#   ja on pysynyt yli rajan 1 minuutin.
+#
+# Hälytys:
+#   * Koti-välilehdelle vilkkuva punainen palkki (napauttamalla kuittaus)
+#   * tabletti sanoo "Käyttöveden lämpötila laskee liian nopeasti..." 3 kertaa 5 min välein
+#   * ilmoitus molempiin puhelimiin, jossa Kuittaa-nappi
+# Hälytys ei toistu ennen kuin lasku on ensin palannut rajan alle.
+# Asetukset: tablettinäkymä -> Nibe -> "Käyttöveden valvonta".
+#
+# HUOM: iso vedenkulutus (kylpy, pitkä suihku) laskee myös lämpötilaa nopeasti.
+# Säädä raja kokemuksen mukaan; lasku-sensorin historiasta näet tavallisen tason.
+
+input_boolean:
+  kayttovesi_valvonta:
+    name: Käyttöveden laskun valvonta
+    icon: mdi:water-alert
+  kayttovesi_halytys:
+    name: Käyttövesihälytys päällä
+    icon: mdi:alarm-light
+  kayttovesi_alustettu:
+    name: Käyttövesivalvonta alustettu
+
+input_number:
+  kayttovesi_lasku_raja:
+    name: Hälytä, kun käyttövesi laskee vähintään
+    min: 2
+    max: 30
+    step: 0.5
+    unit_of_measurement: °C
+    icon: mdi:thermometer-minus
+
+input_select:
+  kayttovesi_lasku_aika:
+    name: Aikavälillä
+    icon: mdi:timer-outline
+    options:
+      - 15 min
+      - 30 min
+      - 60 min
+      - 120 min
+
+# Korkein lämpötila kullakin aikavälillä
+sensor:
+  - platform: statistics
+    name: Kayttovesi max 15 min
+    unique_id: kayttovesi_max_15_min
+    entity_id: sensor.f470_r_3x400v_hot_water_top_bt7
+    state_characteristic: value_max
+    max_age: { minutes: 15 }
+    sampling_size: 500
+    keep_last_sample: true
+    precision: 1
+  - platform: statistics
+    name: Kayttovesi max 30 min
+    unique_id: kayttovesi_max_30_min
+    entity_id: sensor.f470_r_3x400v_hot_water_top_bt7
+    state_characteristic: value_max
+    max_age: { minutes: 30 }
+    sampling_size: 500
+    keep_last_sample: true
+    precision: 1
+  - platform: statistics
+    name: Kayttovesi max 60 min
+    unique_id: kayttovesi_max_60_min
+    entity_id: sensor.f470_r_3x400v_hot_water_top_bt7
+    state_characteristic: value_max
+    max_age: { minutes: 60 }
+    sampling_size: 1000
+    keep_last_sample: true
+    precision: 1
+  - platform: statistics
+    name: Kayttovesi max 120 min
+    unique_id: kayttovesi_max_120_min
+    entity_id: sensor.f470_r_3x400v_hot_water_top_bt7
+    state_characteristic: value_max
+    max_age: { minutes: 120 }
+    sampling_size: 2000
+    keep_last_sample: true
+    precision: 1
+
+template:
+  - sensor:
+      - name: Kayttoveden lasku
+        unique_id: kayttoveden_lasku
+        icon: mdi:thermometer-minus
+        unit_of_measurement: °C
+        state_class: measurement
+        availability: >
+          {% set m = 'sensor.kayttovesi_max_' ~ states('input_select.kayttovesi_lasku_aika') | replace(' min', '') ~ '_min' %}
+          {{ states('sensor.f470_r_3x400v_hot_water_top_bt7') | is_number and states(m) | is_number }}
+        state: >
+          {% set m = 'sensor.kayttovesi_max_' ~ states('input_select.kayttovesi_lasku_aika') | replace(' min', '') ~ '_min' %}
+          {{ ([states(m) | float - states('sensor.f470_r_3x400v_hot_water_top_bt7') | float, 0] | max) | round(1) }}
+
+script:
+  kayttovesi_kuittaa:
+    alias: Kuittaa käyttövesihälytys
+    icon: mdi:check-circle-outline
+    sequence:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.kayttovesi_halytys }
+
+automation:
+  - alias: Käyttövesi - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.kayttovesi_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.kayttovesi_lasku_raja }
+        data: { value: 8 }
+      - action: input_select.select_option
+        target: { entity_id: input_select.kayttovesi_lasku_aika }
+        data: { option: 30 min }
+      - action: input_boolean.turn_on
+        target: { entity_id: [input_boolean.kayttovesi_valvonta, input_boolean.kayttovesi_alustettu] }
+
+  - alias: Käyttövesi laskee liian nopeasti
+    mode: single
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.kayttoveden_lasku
+        above: input_number.kayttovesi_lasku_raja
+        for: "00:01:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.kayttovesi_valvonta
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.kayttovesi_halytys
+        state: "off"
+    action:
+      - variables:
+          lasku: "{{ states('sensor.kayttoveden_lasku') | float(0) | round(1) }}"
+          aika: "{{ states('input_select.kayttovesi_lasku_aika') }}"
+          nyt: "{{ states('sensor.f470_r_3x400v_hot_water_top_bt7') | float(0) | round(1) }}"
+          viesti: "Käyttövesi on jäähtynyt {{ lasku }} °C viimeisen {{ aika }} aikana (nyt {{ nyt }} °C). Tarkista vuoto tai auki jäänyt hana."
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.kayttovesi_halytys }
+      - action: notify.tomi
+        data: &kayttovesi_ilmoitus
+          title: "Käyttövesi jäähtyy nopeasti"
+          message: "{{ viesti }}"
+          data:
+            ttl: 0
+            priority: high
+            tag: kayttovesi
+            url: "/dashboard-tabletti/nibe"
+            actions:
+              - action: KAYTTOVESI_KUITTAA
+                title: Kuittaa
+      - action: notify.puoliso
+        continue_on_error: true
+        data: *kayttovesi_ilmoitus
+      # Puhe tabletilta 3 kertaa 5 min välein, kunnes kuitataan
+      - repeat:
+          count: 3
+          sequence:
+            - condition: state
+              entity_id: input_boolean.kayttovesi_halytys
+              state: "on"
+            - delay: "00:00:05"      # näyttö ehtii herätä
+            - action: script.tabletti_puhu
+              continue_on_error: true
+              data:
+                viesti: "Huomio. Käyttöveden lämpötila laskee liian nopeasti. Tarkista vesivuoto tai auki jäänyt hana."
+            - wait_template: "{{ is_state('input_boolean.kayttovesi_halytys', 'off') }}"
+              timeout: "00:05:00"
+              continue_on_timeout: true
+
+  # Kuittaus puhelimen ilmoituksesta
+  - alias: Käyttövesihälytys kuitattu puhelimesta
+    mode: single
+    trigger:
+      - platform: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: KAYTTOVESI_KUITTAA
+    action:
+      - action: script.kayttovesi_kuittaa
+
+  # Kuittauksen jälkeen poistetaan ilmoitus puhelimista
+  - alias: Käyttövesihälytys poistettu
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: input_boolean.kayttovesi_halytys
+        from: "on"
+        to: "off"
+    action:
+      - action: notify.tomi
+        continue_on_error: true
+        data: { message: clear_notification, data: { tag: kayttovesi } }
+      - action: notify.puoliso
+        continue_on_error: true
+        data: { message: clear_notification, data: { tag: kayttovesi } }

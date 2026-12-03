@@ -1,0 +1,310 @@
+# SAUNAVUORON HINTAILMOITUS (lämmitys 45 min + saunominen 15 min, kiuas 6,8 kW)
+# Tallenna omaksi package-tiedostoksi: /config/packages/sauna.yaml
+# (eri package-tiedostoissa saa olla samoja ylätason avaimia, kunhan
+# entiteettien tunnukset eivät mene päällekkäin).
+#
+# Automaatio laskee vuorot keskiyöllä (00:05), kun huomisen hinnat ovat tulleet (14:30),
+# klo 17:00 sekä Home Assistantin käynnistyessä. Puhelinilmoitus lähtee vain klo 17:00.
+# (Aiemmin laskenta tehtiin vain klo 17, joten aamulla näkyivät vielä eilisen vuorot.)
+#
+#   1. TÄNÄÄN: halvimman ja kalleimman vuoron (lämmitys + saunominen = 60 min)
+#      saunomisikkunassa 19:00-21:00 (26.11.2026 asti 18:00). Lämmitys alkaa 45 min ennen saunaa,
+#      eli aikaisintaan klo 18:15.
+#   2. ...testi lisätty, saa poistaa... HUOMENNA: sama laskenta huomisen hinnoilla, jos ne ovat jo saatavilla
+#      (Nord Pool julkaisee seuraavan päivän hinnat yleensä iltapäivällä).
+#   3. MYÖHEMMIN: saunomisikkuna 21:00-22:30. Jos sen halvin vuoro on vähintään
+#      merkittava_ero_eur euroa halvempi kuin tämän illan halvin vuoro,
+#      ilmoitus kertoo senkin.
+# Kustannus = vuoron keskihinta (c/kWh) * kiukaan kuluttama energia (kWh).
+# Tulokset lähetetään ilmoituksena ja tallennetaan alla oleviin apuvälineisiin,
+# joista sauna_kortti.yaml näyttää ne dashboardilla.
+#
+# Hinta = (pörssihinta + myyntimarginaali + siirto + sähkövero) * (1 + ALV), c/kWh.
+# Säätimet: input_number.sahko_siirto, sahko_vero, sahko_alv (latausseuranta-package)
+# ja sahko_marginaali (sahko_laskutuskausi.yaml).
+#
+# Nord Pool -integraation config_entry on kahdessa kohdassa. Jos integraatio asennetaan
+# uudelleen, uusi ID: Kehittäjätyökalut -> Toiminnot -> nordpool.get_prices_for_date,
+# valitse integraatio, vaihda YAML-tilaan ja kopioi config_entry-rivin arvo.
+# Ilmoitukset: notify.tomi (packages/ilmoitukset.yaml).
+
+input_text:
+  sauna_halvin:
+    name: Sauna halvin vuoro tänään
+    min: 0
+    max: 255
+  sauna_kallein:
+    name: Sauna kallein vuoro tänään
+    min: 0
+    max: 255
+  sauna_huomenna:
+    name: Sauna vuorot huomenna
+    min: 0
+    max: 255
+  sauna_myohainen:
+    name: Sauna myöhäinen vuoro
+    min: 0
+    max: 255
+
+input_number:
+  # Aamutiedote huomauttaa, jos illan halvin saunavuoro maksaa tätä enemmän (heratys.yaml)
+  sauna_kallis_raja:
+    name: Saunavuoro on kallis, kun se maksaa yli
+    min: 0.5
+    max: 5
+    step: 0.1
+    unit_of_measurement: "€"
+    icon: mdi:cash-alert
+
+input_boolean:
+  sauna_kallis_alustettu:
+    name: Saunan kallis-raja asetettu
+
+input_datetime:
+  sauna_paivitetty:
+    name: Sauna hinnat päivitetty
+    has_date: true
+    has_time: true
+
+automation:
+  - alias: Sauna - kallis-rajan oletus
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.sauna_kallis_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.sauna_kallis_raja }
+        data: { value: 1.5 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.sauna_kallis_alustettu }
+
+  - alias: Sauna halvin vuoro illalla
+    mode: single
+    trigger:
+      - platform: time
+        at: "00:05:00"
+        id: paiva          # uusi päivä: tämän päivän vuorot heti aamusta
+      - platform: time
+        at: "14:30:00"
+        id: huominen       # huomisen hinnat yleensä julkaistu
+      - platform: time
+        at: "17:00:00"
+        id: ilta           # päivitys + ilmoitus puhelimeen
+      - platform: homeassistant
+        event: start
+        id: kaynnistys
+    action:
+      - variables:
+          ikkuna_alku: "19:00"        # aikaisin saunaan klo (lämmitys alkaa 45 min aiemmin)
+          ikkuna_loppu: "21:00"       # saunomisen pitää olla valmis tähän mennessä
+          myohainen_alku: "21:00"     # myöhäinen ikkuna: aikaisin saunaan klo
+          myohainen_loppu: "22:30"    # myöhäinen ikkuna: saunomisen pitää olla valmis
+          merkittava_ero_eur: 0.20    # ilmoitetaan myöhäinen vuoro, jos se on näin paljon halvempi
+          lammitys_min: 45            # kiukaan lämmitysaika
+          sauna_min: 15               # saunomisen kesto
+          askel_min: 15               # kuinka tiheästi vaihtoehtoja käydään läpi
+          kiuas_kw: 6.8               # kiukaan teho kilowatteina
+          kayton_paino: 1.0           # saunomisen aikaisen tehon osuus lämmitystehosta
+                                      # (1 = täysi teho; 0,5 = puolet; 0 = vain lämmitys)
+          hinnat_huomenna: {}         # täytetään alla, jos huomisen hinnat ovat saatavilla
+      # Tämän päivän hinnat
+      - action: nordpool.get_prices_for_date
+        data:
+          config_entry: "01M4TDBWRA431WSGPTA7X8RNGZ"
+          date: "{{ now().date() }}"
+          areas: FI
+          currency: EUR
+        response_variable: hinnat
+      # Huomisen hinnat; jos niitä ei vielä ole, jatketaan ilman niitä
+      - action: nordpool.get_prices_for_date
+        continue_on_error: true
+        data:
+          config_entry: "01M4TDBWRA431WSGPTA7X8RNGZ"
+          date: "{{ (now() + timedelta(days=1)).date() }}"
+          areas: FI
+          currency: EUR
+        response_variable: hinnat_huomenna
+      - variables:
+          tulos: >
+            {% set siirto = states('input_number.sahko_siirto') | float(0) %}
+            {% set vero = states('input_number.sahko_vero') | float(0) %}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set vero = vero + states('input_number.sahko_marginaali') | float(0) %}   {# marginaali samaan summaan #}
+            {% set lam = timedelta(minutes=lammitys_min) %}
+            {% set sau = timedelta(minutes=sauna_min) %}
+            {% set paino = kayton_paino | float(1) %}
+            {# Vuoron kuluttama energia kWh: lämmitys täydellä teholla + saunominen painotettuna #}
+            {% set energia = kiuas_kw * (lammitys_min / 60 + sauna_min / 60 * paino) %}
+            {# vuoro(hinnat, aikaisin saunaan, saunomisen takaraja) palauttaa halvimman ja kalleimman vuoron #}
+            {% macro vuoro(lista, sa, sl) -%}
+              {% set alku = sa - lam %}
+              {% set n = ((sl - sa - sau).total_seconds() // (askel_min * 60)) | int + 1 %}
+              {% set ns = namespace(paras=none, huonoin=none, p_t=none, h_t=none) %}
+              {% for i in range(n) %}
+                {% set s = alku + timedelta(minutes=askel_min * i) %}
+                {% set m = s + lam %}
+                {% set e = m + sau %}
+                {% if s >= now() - timedelta(minutes=askel_min) %}
+                  {% set segs = [[s, m, 1.0], [m, e, paino]] %}
+                  {% set a = namespace(summa=0, paino=0) %}
+                  {% for seg in segs %}
+                    {% for r in lista %}
+                      {% set rs = r.start | as_datetime | as_local %}
+                      {% set re = r.end | as_datetime | as_local %}
+                      {% set sek = ([seg[1], re] | min - [seg[0], rs] | max).total_seconds() %}
+                      {% if sek > 0 %}
+                        {% set a.summa = a.summa + seg[2] * sek * r.price %}
+                        {% set a.paino = a.paino + seg[2] * sek %}
+                      {% endif %}
+                    {% endfor %}
+                  {% endfor %}
+                  {% if a.paino > 0 %}
+                    {# Nord Poolin toiminnon hinta on EUR/MWh; jaetaan kympillä => c/kWh #}
+                    {% set spot = a.summa / a.paino / 10 %}
+                    {% set kok = (spot + siirto + vero) * (1 + alv / 100) %}
+                    {% if ns.paras is none or kok < ns.paras %}
+                      {% set ns.paras = kok %}{% set ns.p_t = s %}
+                    {% endif %}
+                    {% if ns.huonoin is none or kok > ns.huonoin %}
+                      {% set ns.huonoin = kok %}{% set ns.h_t = s %}
+                    {% endif %}
+                  {% endif %}
+                {% endif %}
+              {% endfor %}
+              {% if ns.paras is none %}
+                {{ {'ok': false} | tojson }}
+              {% else %}
+                {{ {
+                  'ok': true,
+                  'energia': energia | round(1),
+                  'paras': ns.paras | round(1),
+                  'paras_eur': (ns.paras * energia / 100) | round(2),
+                  'paras_lampo': ns.p_t.strftime('%H:%M'),
+                  'paras_sauna': (ns.p_t + lam).strftime('%H:%M'),
+                  'paras_loppu': (ns.p_t + lam + sau).strftime('%H:%M'),
+                  'huonoin': ns.huonoin | round(1),
+                  'huonoin_eur': (ns.huonoin * energia / 100) | round(2),
+                  'huonoin_lampo': ns.h_t.strftime('%H:%M'),
+                  'huonoin_sauna': (ns.h_t + lam).strftime('%H:%M'),
+                  'huonoin_loppu': (ns.h_t + lam + sau).strftime('%H:%M'),
+                  'ero_eur': ((ns.huonoin - ns.paras) * energia / 100) | round(2)
+                } | tojson }}
+              {% endif %}
+            {%- endmacro %}
+            {% set lista_t = (hinnat or {}).get('FI') or [] %}
+            {% set lista_h = (hinnat_huomenna or {}).get('FI') or [] %}
+            {% set t = vuoro(lista_t, today_at(ikkuna_alku), today_at(ikkuna_loppu)) | trim | from_json %}
+            {% set h = vuoro(lista_h, today_at(ikkuna_alku) + timedelta(days=1), today_at(ikkuna_loppu) + timedelta(days=1)) | trim | from_json %}
+            {% set m = vuoro(lista_t, today_at(myohainen_alku), today_at(myohainen_loppu)) | trim | from_json %}
+            {{ {'tanaan': t, 'huomenna': h, 'myohainen': m} }}
+      - variables:
+          # Kuinka paljon halvempi myöhäinen vuoro on kuin tämän illan halvin vuoro
+          myohainen_ero: >
+            {% if tulos.tanaan.ok and tulos.myohainen.ok %}
+              {{ (tulos.tanaan.paras_eur - tulos.myohainen.paras_eur) | round(2) }}
+            {% else %}
+              0
+            {% endif %}
+          osa_tanaan: >
+            {% set t = tulos.tanaan %}
+            {% if t.ok %}Tänään halvin: aloita lämmitys klo {{ t.paras_lampo }},
+            saunaan klo {{ t.paras_sauna }}-{{ t.paras_loppu }}.
+            Kustannus noin {{ t.paras_eur }} € ({{ t.paras }} c/kWh, {{ t.energia }} kWh).
+            Kallein: lämmitys klo {{ t.huonoin_lampo }},
+            sauna {{ t.huonoin_sauna }}-{{ t.huonoin_loppu }},
+            noin {{ t.huonoin_eur }} € ({{ t.huonoin }} c/kWh).
+            Säästö halvimmalla vuorolla {{ t.ero_eur }} €.{% endif %}
+          osa_huomenna: >
+            {% set h = tulos.huomenna %}
+            {% if h.ok %}Huomenna halvin: lämmitys klo {{ h.paras_lampo }},
+            sauna {{ h.paras_sauna }}-{{ h.paras_loppu }},
+            noin {{ h.paras_eur }} € ({{ h.paras }} c/kWh).
+            Kallein: lämmitys klo {{ h.huonoin_lampo }},
+            sauna {{ h.huonoin_sauna }}-{{ h.huonoin_loppu }},
+            noin {{ h.huonoin_eur }} € ({{ h.huonoin }} c/kWh).{% endif %}
+      - variables:
+          myohainen_merkittava: "{{ (myohainen_ero | float(0)) >= merkittava_ero_eur }}"
+      - variables:
+          osa_myohainen: >
+            {% set m = tulos.myohainen %}
+            {% if myohainen_merkittava %}Myöhemmin ({{ myohainen_alku }}-{{ myohainen_loppu }}) on halvempaa:
+            lämmitys klo {{ m.paras_lampo }},
+            sauna {{ m.paras_sauna }}-{{ m.paras_loppu }},
+            noin {{ m.paras_eur }} € ({{ m.paras }} c/kWh),
+            eli {{ myohainen_ero | float(0) }} € halvempi kuin tämän illan halvin vuoro.{% endif %}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ tulos.tanaan.ok or tulos.huomenna.ok }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.sauna_halvin
+                data:
+                  value: >
+                    {% set t = tulos.tanaan %}
+                    {% if t.ok %}Lämmitys {{ t.paras_lampo }}, sauna {{ t.paras_sauna }}-{{ t.paras_loppu }}
+                    · {{ t.paras }} c/kWh · {{ t.paras_eur }} €{% else %}Ei saatavilla (ikkuna ohi){% endif %}
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.sauna_kallein
+                data:
+                  value: >
+                    {% set t = tulos.tanaan %}
+                    {% if t.ok %}Lämmitys {{ t.huonoin_lampo }}, sauna {{ t.huonoin_sauna }}-{{ t.huonoin_loppu }}
+                    · {{ t.huonoin }} c/kWh · {{ t.huonoin_eur }} €{% else %}Ei saatavilla (ikkuna ohi){% endif %}
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.sauna_huomenna
+                data:
+                  value: >
+                    {% set h = tulos.huomenna %}
+                    {% if h.ok %}Halvin: lämmitys {{ h.paras_lampo }}, sauna {{ h.paras_sauna }}-{{ h.paras_loppu }}
+                    · {{ h.paras }} c/kWh · {{ h.paras_eur }} €
+                    | Kallein: lämmitys {{ h.huonoin_lampo }}, sauna {{ h.huonoin_sauna }}-{{ h.huonoin_loppu }}
+                    · {{ h.huonoin }} c/kWh · {{ h.huonoin_eur }} €{% else %}Ei vielä saatavilla{% endif %}
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.sauna_myohainen
+                data:
+                  value: >
+                    {% set m = tulos.myohainen %}
+                    {% if myohainen_merkittava %}Lämmitys {{ m.paras_lampo }}, sauna {{ m.paras_sauna }}-{{ m.paras_loppu }}
+                    · {{ m.paras }} c/kWh · {{ m.paras_eur }} € ({{ myohainen_ero | float(0) }} € halvempi kuin illan halvin)
+                    {% elif tulos.myohainen.ok %}Ei merkittävää säästöä (ero {{ myohainen_ero | float(0) }} €)
+                    {% else %}Ei saatavilla{% endif %}
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.sauna_paivitetty
+                data:
+                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+              - if:
+                  - condition: trigger
+                    id: ilta
+                then:
+                  - action: notify.tomi
+                    data:
+                      title: "Sauna: halvin vuoro"
+                      message: '{{ [osa_tanaan, osa_myohainen, osa_huomenna] | map("trim") | select | join("\n") }}'
+        default:
+          - action: input_text.set_value
+            target:
+              entity_id:
+                - input_text.sauna_halvin
+                - input_text.sauna_kallein
+                - input_text.sauna_huomenna
+                - input_text.sauna_myohainen
+            data:
+              value: "Hintoja ei saatu"
+          - if:
+              - condition: trigger
+                id: ilta
+            then:
+              - action: notify.tomi
+                data:
+                  title: "Sauna: hintoja ei saatu"
+                  message: "Nord Poolin hintoja ei saatu tälle illalle tai ikkunat ovat jo menneet. Tarkista integraatio."

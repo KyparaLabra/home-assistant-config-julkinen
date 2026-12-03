@@ -1,0 +1,105 @@
+# KOIRANPENTU HULDA: TYÖHUONEEN OVI
+# Tallenna: /config/packages/koiranpentu.yaml
+#
+# Työhuoneen ovi (IKEA MYGGBETT, Matter) ei saa jäädä auki, jottei Hulda pääse työhuoneeseen.
+#   * Kun ovi on ollut auki 30 s, eteisen tabletti sanoo "Työhuoneen ovi auki" ja toistaa
+#     ilmoituksen minuutin välein, kunnes ovi suljetaan (enintään 15 kertaa).
+#   * Arkisin työaikana (oletus ma–pe 7–16) ei ilmoiteta, koska Tomi on silloin työhuoneessa
+#     ja ovi on auki. Jos ovi on yhä auki, kun työaika päättyy, ilmoitus alkaa silloin.
+#   * Ilmoituksen voi kytkeä pois ja työajan säätää tablettinäkymän Turva-välilehdeltä.
+#
+# Anturi: binary_sensor.myggbett_door_window_sensor_ovi (jos anturin entiteetin nimeä
+# muutetaan, vaihda se myös tähän).
+
+input_boolean:
+  tyohuone_ovi_ilmoitus:
+    name: Työhuoneen ovi auki -ilmoitus
+    icon: mdi:dog-side
+  tyohuone_ovi_alustettu:
+    name: Työhuoneen oven asetukset alustettu
+
+input_datetime:
+  tyohuone_tyoaika_alku:
+    name: Työaika alkaa (ei ilmoitusta arkisin)
+    has_date: false
+    has_time: true
+  tyohuone_tyoaika_loppu:
+    name: Työaika päättyy
+    has_date: false
+    has_time: true
+
+template:
+  - binary_sensor:
+      # Arkipäivän työaika: työhuoneen ovi saa olla auki
+      - name: Työhuone työaika
+        unique_id: tyohuone_tyoaika
+        icon: mdi:briefcase-clock
+        state: >
+          {% set a = states('input_datetime.tyohuone_tyoaika_alku') %}
+          {% set l = states('input_datetime.tyohuone_tyoaika_loppu') %}
+          {{ now().isoweekday() <= 5 and a not in ['unknown', 'unavailable'] and l not in ['unknown', 'unavailable']
+             and today_at(a) <= now() < today_at(l) }}
+
+automation:
+  - alias: Työhuoneen ovi - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.tyohuone_ovi_alustettu
+        state: "off"
+    action:
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.tyohuone_tyoaika_alku }
+        data: { time: "07:00:00" }
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.tyohuone_tyoaika_loppu }
+        data: { time: "16:00:00" }
+      - action: input_boolean.turn_on
+        target: { entity_id: [input_boolean.tyohuone_ovi_ilmoitus, input_boolean.tyohuone_ovi_alustettu] }
+
+  - alias: Työhuoneen ovi auki
+    mode: single
+    trigger:
+      # ovi ollut auki 30 s
+      - platform: state
+        entity_id: binary_sensor.myggbett_door_window_sensor_ovi
+        to: "on"
+        for: "00:00:30"
+      # työaika päättyi ja ovi on yhä auki
+      - platform: state
+        entity_id: binary_sensor.tyohuone_tyoaika
+        from: "on"
+        to: "off"
+    condition:
+      - condition: state
+        entity_id: input_boolean.tyohuone_ovi_ilmoitus
+        state: "on"
+      - condition: state
+        entity_id: binary_sensor.myggbett_door_window_sensor_ovi
+        state: "on"
+      - condition: state
+        entity_id: binary_sensor.tyohuone_tyoaika
+        state: "off"
+    action:
+      - repeat:
+          sequence:
+            - action: script.tabletti_puhu
+              continue_on_error: true
+              data:
+                viesti: Työhuoneen ovi auki
+            - wait_template: >
+                {{ is_state('binary_sensor.myggbett_door_window_sensor_ovi', 'off')
+                   or is_state('binary_sensor.tyohuone_tyoaika', 'on')
+                   or is_state('input_boolean.tyohuone_ovi_ilmoitus', 'off') }}
+              timeout: "00:01:00"
+              continue_on_timeout: true
+          until:
+            - condition: template
+              value_template: >
+                {{ is_state('binary_sensor.myggbett_door_window_sensor_ovi', 'off')
+                   or is_state('binary_sensor.tyohuone_tyoaika', 'on')
+                   or is_state('input_boolean.tyohuone_ovi_ilmoitus', 'off')
+                   or repeat.index >= 15 }}

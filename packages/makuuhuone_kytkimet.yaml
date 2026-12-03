@@ -1,0 +1,168 @@
+# MAKUUHUONEEN KAHDEN PAINIKKEEN YHDISTELMÄ
+#
+# Toiminta:
+#   1. Kun painetaan toista painikkeista (3 tai 4) ensimmäistä kertaa, valo 1
+#      vilkahtaa punaisena 2 sekuntia ja palaa entiseen tilaansa.
+#   2. Kun myös toista painiketta on painettu, kaikki kolme kattovaloa
+#      syttyvät punaisina 50 % kirkkaudella.
+#   3. NOLLAUS: jos samaa painiketta painetaan kaksi kertaa peräkkäin
+#      (välissä ei paineta toista painiketta), seuranta palaa nollatilaan.
+#      Jos punaiset valot olivat päällä (molempia painikkeita oli painettu),
+#      kaikki kolme valoa myös sammutetaan.
+#   4. Seuranta nollautuu myös automaattisesti klo 00:00.
+#
+# Painikkeet: event.vierashuone_makuuhuoneen_kytkin_painike_3 ja _4
+# Valot: light.makuuhuone_makuuhuone_1, _2 ja _3
+
+input_boolean:
+  makuuhuone_painike_3:
+    name: Makuuhuone painike 3 painettu
+    icon: mdi:gesture-tap-button
+  makuuhuone_painike_4:
+    name: Makuuhuone painike 4 painettu
+    icon: mdi:gesture-tap-button
+
+input_select:
+  makuuhuone_viimeksi_painettu:
+    name: Makuuhuone viimeksi painettu painike
+    options:
+      - ei
+      - "3"
+      - "4"
+
+automation:
+  - alias: Makuuhuone painikkeet punainen valo
+    mode: queued
+    max: 10
+    trigger:
+      - platform: state
+        entity_id: event.vierashuone_makuuhuoneen_kytkin_painike_3
+        id: p3
+      - platform: state
+        entity_id: event.vierashuone_makuuhuoneen_kytkin_painike_4
+        id: p4
+      - platform: time
+        at: "00:00:00"
+        id: nollaus
+    condition:
+      # Nollaus menee aina läpi. Painikkeiden tapahtumista hylätään tilat
+      # unknown/unavailable sekä saman painalluksen toistuvat tapahtumat
+      # (esim. alas- ja ylösrelease) alle 1,5 sekunnin sisällä.
+      - condition: template
+        value_template: >
+          {% if trigger.id == 'nollaus' %}
+            true
+          {% else %}
+            {% set uusi = trigger.to_state.state if trigger.to_state else none %}
+            {% set vanha = trigger.from_state.state if trigger.from_state else none %}
+            {% if uusi in [none, 'unknown', 'unavailable'] %}
+              false
+            {% elif vanha in [none, 'unknown', 'unavailable'] %}
+              true
+            {% else %}
+              {{ (uusi | as_datetime - vanha | as_datetime).total_seconds() > 1.5 }}
+            {% endif %}
+          {% endif %}
+    action:
+      - choose:
+          # 1. Keskiyön nollaus
+          - conditions:
+              - condition: trigger
+                id: nollaus
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id:
+                    - input_boolean.makuuhuone_painike_3
+                    - input_boolean.makuuhuone_painike_4
+              - action: input_select.select_option
+                target:
+                  entity_id: input_select.makuuhuone_viimeksi_painettu
+                data:
+                  option: "ei"
+          # 2. Sama painike kaksi kertaa peräkkäin: nollaus
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ states('input_select.makuuhuone_viimeksi_painettu')
+                     == ('3' if trigger.id == 'p3' else '4') }}
+            sequence:
+              # Jos punaiset valot ovat päällä (molemmat painikkeet painettu), sammutetaan ne
+              - if:
+                  - condition: state
+                    entity_id: input_boolean.makuuhuone_painike_3
+                    state: "on"
+                  - condition: state
+                    entity_id: input_boolean.makuuhuone_painike_4
+                    state: "on"
+                then:
+                  - action: light.turn_off
+                    target:
+                      entity_id:
+                        - light.makuuhuone_makuuhuone_1
+                        - light.makuuhuone_makuuhuone_2
+                        - light.makuuhuone_makuuhuone_3
+                    data:
+                      transition: 1
+              - action: input_boolean.turn_off
+                target:
+                  entity_id:
+                    - input_boolean.makuuhuone_painike_3
+                    - input_boolean.makuuhuone_painike_4
+              - action: input_select.select_option
+                target:
+                  entity_id: input_select.makuuhuone_viimeksi_painettu
+                data:
+                  option: "ei"
+        # 3. Normaali painallus
+        default:
+          - variables:
+              valot:
+                - light.makuuhuone_makuuhuone_1
+                - light.makuuhuone_makuuhuone_2
+                - light.makuuhuone_makuuhuone_3
+              vilkku_valo: light.makuuhuone_makuuhuone_1   # tämä valo vilkahtaa
+              nimi: "{{ '3' if trigger.id == 'p3' else '4' }}"
+              oma: "{{ 'input_boolean.makuuhuone_painike_3' if trigger.id == 'p3' else 'input_boolean.makuuhuone_painike_4' }}"
+              toinen: "{{ 'input_boolean.makuuhuone_painike_4' if trigger.id == 'p3' else 'input_boolean.makuuhuone_painike_3' }}"
+              toinen_painettu: "{{ is_state(toinen, 'on') }}"
+          # Merkitään tämä painike painetuksi ja viimeksi painetuksi
+          - action: input_boolean.turn_on
+            target:
+              entity_id: "{{ oma }}"
+          - action: input_select.select_option
+            target:
+              entity_id: input_select.makuuhuone_viimeksi_painettu
+            data:
+              option: "{{ nimi }}"
+          - choose:
+              # Molempia painikkeita on painettu: kaikki kolme valoa punaisiksi, 50 %
+              - conditions:
+                  - condition: template
+                    value_template: "{{ toinen_painettu }}"
+                sequence:
+                  - action: light.turn_on
+                    target:
+                      entity_id: "{{ valot }}"
+                    data:
+                      rgb_color: [255, 0, 0]
+                      brightness_pct: 50
+                      transition: 1
+            # Vasta toinen painikkeista: yksi valo vilkahtaa punaisena 2 s
+            default:
+              - action: scene.create
+                data:
+                  scene_id: makuuhuone_valo_ennen_vilkkua
+                  snapshot_entities:
+                    - "{{ vilkku_valo }}"
+              - action: light.turn_on
+                target:
+                  entity_id: "{{ vilkku_valo }}"
+                data:
+                  rgb_color: [255, 0, 0]
+                  brightness_pct: 70
+                  transition: 0
+              - delay: "00:00:02"
+              - action: scene.turn_on
+                target:
+                  entity_id: scene.makuuhuone_valo_ennen_vilkkua

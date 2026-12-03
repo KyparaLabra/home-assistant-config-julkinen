@@ -1,0 +1,172 @@
+# STUDION VALOT (työhuoneen kuvausnurkka, KypäräLabra)
+# Tallenna: /config/packages/studio_valot.yaml
+#
+# Neljä valoa, jotka syttyvät kanavan turkoosilla (#2EC4B6, rgb 46, 196, 182):
+#   poyta   light.tyohuone_tyohuone_poytalamppu   pöytälamppu
+#   katto1  light.tyohuone_tyohuone_1             kattospotti (GU10, osoittaa taustaseinälle)
+#   katto2  light.tyohuone_tyohuone_2             kattovalo 2
+#   katto3  light.tyohuone_tyohuone_3             kattovalo 3
+# Jokaisella on oma kirkkaus (input_number.studio_<valo>_kirkkaus), joka säilyy, vaikka valon
+# välillä sammuttaa tai vaihtaa kirkkaaksi valkoiseksi. Jos kirkkautta muuttaa liukusäätimestä
+# valon palaessa turkoosina, muutos päivittyy heti; valkoiseen valoon muutos ei koske.
+# Kytkimet (napautus = päälle turkoosina / pois): tablettinäkymä -> Turva.
+
+input_number:
+  studio_poyta_kirkkaus:
+    name: Pöytälampun kirkkaus (turkoosi)
+    min: 1
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:brightness-6
+  studio_katto1_kirkkaus:
+    name: Kattovalo 1:n kirkkaus (turkoosi)
+    min: 1
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:brightness-6
+  studio_katto2_kirkkaus:
+    name: Kattovalo 2:n kirkkaus (turkoosi)
+    min: 1
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:brightness-6
+  studio_katto3_kirkkaus:
+    name: Kattovalo 3:n kirkkaus (turkoosi)
+    min: 1
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:brightness-6
+
+input_boolean:
+  studio_valot_alustettu_v2:
+    name: Studion valot alustettu (4 valoa)
+
+script:
+  # Valo turkoosiksi omalla kirkkaudellaan (kenttä valo: poyta, katto1, katto2, katto3)
+  studio_taustavalo:
+    alias: Studion valo turkoosiksi
+    icon: mdi:lightbulb-spot
+    mode: parallel
+    fields:
+      valo:
+        description: poyta, katto1, katto2 tai katto3
+        example: katto1
+    sequence:
+      - variables:
+          kohde: &kohde >
+            {{ {'poyta': 'light.tyohuone_tyohuone_poytalamppu', 'katto1': 'light.tyohuone_tyohuone_1',
+                'katto2': 'light.tyohuone_tyohuone_2', 'katto3': 'light.tyohuone_tyohuone_3'}[valo] }}
+          kirkkaus: "{{ states('input_number.studio_' ~ valo ~ '_kirkkaus') | int(40) }}"
+      - action: light.turn_on
+        target: { entity_id: "{{ kohde }}" }
+        data:
+          rgb_color: [46, 196, 182]
+          brightness_pct: "{{ kirkkaus }}"
+      # 28.11.2026: sammuksista sytytetty Hue-lamppu jäi välillä valkoiseksi (lampun oma
+      # käynnistysasetus voitti värikomennon). Varmistus: väri lähetetään uudelleen, jos se ei
+      # puolessatoista sekunnissa ole turkoosi.
+      - delay: { milliseconds: 1500 }
+      - if:
+          - condition: template
+            value_template: >
+              {% set hs = state_attr(kohde, 'hs_color') %}
+              {{ not (state_attr(kohde, 'color_mode') in ['xy', 'hs', 'rgb']
+                      and hs is not none and 150 <= hs[0] | float(0) <= 200) }}
+        then:
+          - action: light.turn_on
+            target: { entity_id: "{{ kohde }}" }
+            data:
+              rgb_color: [46, 196, 182]
+              brightness_pct: "{{ kirkkaus }}"
+
+  # Kaikki neljä turkoosiksi kerralla (kuvauksen alku)
+  studio_kaikki_turkoosiksi:
+    alias: Studion valot turkoosiksi
+    icon: mdi:lightbulb-group
+    sequence:
+      - repeat:
+          for_each: [poyta, katto1, katto2, katto3]
+          sequence:
+            - action: script.studio_taustavalo
+              data: { valo: "{{ repeat.item }}" }
+
+  # Kytkin tablettinäkymään: turkoosina -> pois; pois tai valkoisena -> turkoosi omalla kirkkaudella
+  studio_kytkin:
+    alias: Studion valon kytkin
+    icon: mdi:light-switch
+    mode: parallel
+    fields:
+      valo:
+        description: poyta, katto1, katto2 tai katto3
+        example: katto2
+    sequence:
+      - variables:
+          kohde: *kohde
+      # Pois vain, jos valo jo palaa turkoosina. Valkoisena (esim. seinäkytkimestä sytytetty)
+      # palava valo vaihtuu turkoosiksi eikä sammu.
+      - if:
+          - condition: template
+            value_template: >
+              {% set hs = state_attr(kohde, 'hs_color') %}
+              {{ is_state(kohde, 'on') and state_attr(kohde, 'color_mode') in ['xy', 'hs', 'rgb']
+                 and hs is not none and 150 <= hs[0] | float(0) <= 200 }}
+        then:
+          - action: light.turn_off
+            target: { entity_id: "{{ kohde }}" }
+        else:
+          - action: script.studio_taustavalo
+            data: { valo: "{{ valo }}" }
+
+automation:
+  - alias: Studion valot - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.studio_valot_alustettu_v2
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.studio_poyta_kirkkaus }
+        data: { value: 60 }
+      - action: input_number.set_value
+        target: { entity_id: [input_number.studio_katto1_kirkkaus, input_number.studio_katto2_kirkkaus, input_number.studio_katto3_kirkkaus] }
+        data: { value: 30 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.studio_valot_alustettu_v2 }
+
+  # Liukusäätimen muutos päivittyy heti, jos valo palaa turkoosina (sävy n. 150–200°)
+  - alias: Studion valot - kirkkauden muutos
+    mode: queued
+    trigger:
+      - platform: state
+        entity_id: input_number.studio_poyta_kirkkaus
+        id: poyta
+      - platform: state
+        entity_id: input_number.studio_katto1_kirkkaus
+        id: katto1
+      - platform: state
+        entity_id: input_number.studio_katto2_kirkkaus
+        id: katto2
+      - platform: state
+        entity_id: input_number.studio_katto3_kirkkaus
+        id: katto3
+    variables:
+      kohde: >
+        {{ {'poyta': 'light.tyohuone_tyohuone_poytalamppu', 'katto1': 'light.tyohuone_tyohuone_1',
+            'katto2': 'light.tyohuone_tyohuone_2', 'katto3': 'light.tyohuone_tyohuone_3'}[trigger.id] }}
+    condition:
+      - condition: template
+        value_template: >
+          {% set hs = state_attr(kohde, 'hs_color') %}
+          {{ is_state(kohde, 'on') and state_attr(kohde, 'color_mode') in ['xy', 'hs', 'rgb']
+             and hs is not none and 150 <= hs[0] | float(0) <= 200 }}
+    action:
+      - action: script.studio_taustavalo
+        data: { valo: "{{ trigger.id }}" }

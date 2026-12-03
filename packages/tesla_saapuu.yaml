@@ -1,0 +1,67 @@
+# TESLA SAAPUU KOTIIN: TABLETTI ILMOITTAA ÄÄNEEN
+# Tallenna: /config/packages/tesla_saapuu.yaml
+#
+# Kun Tesla on tulossa kotiin ja on 500 metrin päässä, seinätabletti sanoo sen ääneen
+# (script.tabletti_puhu, packages/ilmoitukset.yaml).
+#
+#   sensor.tesla_etaisyys_kotiin   linnuntie-etäisyys kotivyöhykkeen keskipisteeseen (m)
+#
+# Miten "tulossa kotiin" tunnistetaan:
+#   Automaatio laukeaa vain, kun etäisyys putoaa yli 500 metristä 500 metriin tai alle.
+#   Kotoa lähtiessä etäisyys kasvaa, joten lähtö ei laukaise ilmoitusta.
+#
+# Huomioita (tarkistettu Home Assistantista 2.12.2026):
+#   * Teslan sijainti päivittyy ajon aikana 30 sekunnin välein. 50 km/h nopeudella auto
+#     liikkuu sinä aikana noin 420 m, joten se voi hypätä yli 500 metristä suoraan pihaan.
+#     Silloin tabletti sanoo "Tesla tuli kotiin", ettei ilmoitus jää kokonaan tulematta.
+#   * Kotivyöhykkeen säde on paljon alle 500 m, joten auto on vielä "poissa", kun ilmoitus tulee.
+#   * Ei puhetta yöllä (sensor.tabletti_nayttojakso = yo) eikä, jos kukaan ei ole kotona.
+#   * Sama ilmoitus enintään kerran 10 minuutissa (jos reitti kulkee 500 metrin rajaa pitkin).
+#   * Kuvaustilassa puhe toimii normaalisti, jotta sen voi kuvata.
+
+template:
+  - sensor:
+      - name: Tesla etäisyys kotiin
+        unique_id: tesla_etaisyys_kotiin
+        icon: mdi:map-marker-distance
+        unit_of_measurement: m
+        device_class: distance
+        state_class: measurement
+        # distance() palauttaa kilometrit kotivyöhykkeen keskipisteeseen. Pyöristys 10 metriin.
+        state: >
+          {% set km = distance('device_tracker.rutinoffi_sijainti') %}
+          {{ (km * 1000) | round(-1) | int if km is number else none }}
+        availability: "{{ distance('device_tracker.rutinoffi_sijainti') is number }}"
+
+automation:
+  - alias: Tesla saapuu - tabletti ilmoittaa 500 metrin päässä
+    id: tesla_saapuu_500m
+    mode: single          # toinen laukaisu 10 min sisällä ohitetaan (viive lopussa)
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: sensor.tesla_etaisyys_kotiin
+    conditions:
+      # Raja ylitetään kotia kohti: edellinen lukema yli 500 m, uusi 500 m tai alle.
+      # (from_state tarkistetaan numerona, ettei uudelleenkäynnistys tai katkos laukaise.)
+      - condition: template
+        value_template: >
+          {% set ennen = trigger.from_state.state if trigger.from_state else none %}
+          {% set nyt = trigger.to_state.state if trigger.to_state else none %}
+          {{ ennen | is_number and nyt | is_number and ennen | float > 500 and nyt | float <= 500 }}
+      # Joku on kotona kuulemassa (sama tapa kuin saunan valmis-puheessa)
+      - condition: template
+        value_template: "{{ states('zone.home') | int(1) > 0 }}"
+      # Ei yöllä, ettei herätetä nukkujia
+      - condition: template
+        value_template: "{{ not is_state('sensor.tabletti_nayttojakso', 'yo') }}"
+    actions:
+      - variables:
+          sade: "{{ state_attr('zone.home', 'radius') | float(100) }}"
+          jo_pihassa: "{{ trigger.to_state.state | float(0) <= sade or is_state('device_tracker.rutinoffi_sijainti', 'home') }}"
+      - action: script.tabletti_puhu
+        continue_on_error: true
+        data:
+          viesti: >
+            {{ 'Tesla tuli kotiin.' if jo_pihassa else 'Tesla on puolen kilometrin päässä ja tulossa kotiin.' }}
+      - delay: "00:10:00"

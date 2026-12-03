@@ -1,0 +1,164 @@
+# NIBE F470: KOMPRESSORIN JAKSOT JA LYHYIDEN JAKSOJEN SYY
+# Tallenna: /config/packages/nibe_jaksot.yaml
+#
+# Jokaisesta kompressorin käyntijaksosta kirjataan kesto, edeltävä tauko, tyyppi
+# (lämmitys / käyttövesi) sekä olosuhteet jakson alussa ja lopussa. Lyhyelle jaksolle
+# (lämmitys alle 25 min, käyttövesi alle 15 min) päätellään syyt mitatuista arvoista:
+#
+#   kayttovesi   käyttöveden lisälataus (esim. suihkun jälkeen) – normaalia
+#   ilp          ilmalämpöpumppu lämmitti samaan aikaan, NIBEn huoneanturi näki lämpimän
+#   huone        huone (BT50) jo vähintään 0,5 °C yli NIBEn huoneasetuksen
+#   pieni_tarve  laskettu menovesi on lähes paluuveden tai huoneen lämpöinen: lämmitystarve
+#                on pieni tällä säällä ja käyrällä, ja lattia ei ota lämpöä vastaan niin
+#                nopeasti kuin kompressori sitä tuottaa
+#   tavoite      laskettu menovesi muuttui kesken jakson (esim. hinnan mukainen ohjaus)
+#   tauko        kompressori käynnistyi uudelleen lähes heti minimitauon (n. 20 min) jälkeen
+#
+# Asteminuutteja (NIBEn käynnistyslogiikka) ei saada myUplinkista, joten päättely perustuu
+# lämpötiloihin. myUplinkin tila tulee noin 2 min viiveellä, mutta viive on sama jakson
+# alussa ja lopussa, joten kestot pitävät paikkansa.
+#
+#   sensor.nibe_jaksot   tila = lyhyitä jaksoja tänään
+#                        attribuutit: loki (50 viimeisintä jaksoa), avoin (käynnissä oleva jakso),
+#                                     tanaan (yhteenveto: jaksot, lyhyet, pääsyy, selitys, neuvo)
+
+template:
+  - triggers:
+      - trigger: event
+        event_type: nibe_jakso_alku
+      - trigger: event
+        event_type: nibe_jakso_loppu
+      - trigger: time
+        at: "00:00:30"
+    sensor:
+      - name: NIBE jaksot
+        unique_id: nibe_jaksot
+        icon: mdi:sine-wave
+        unit_of_measurement: lyhyttä
+        state: >
+          {% set loki = this.attributes.get('loki') or [] %}
+          {% if trigger.platform == 'event' and trigger.event.event_type == 'nibe_jakso_loppu' %}
+            {% set loki = loki + [dict(trigger.event.data)] %}{% endif %}
+          {% set pv = now().strftime('%Y-%m-%d') %}
+          {{ loki | selectattr('pvm', 'eq', pv) | selectattr('lyhyt') | list | count }}
+        attributes:
+          avoin: >
+            {% if trigger.platform == 'event' and trigger.event.event_type == 'nibe_jakso_alku' %}{{ dict(trigger.event.data) }}
+            {% elif trigger.platform == 'event' and trigger.event.event_type == 'nibe_jakso_loppu' %}{{ {} }}
+            {% else %}{{ this.attributes.get('avoin') or {} }}{% endif %}
+          loki: >
+            {% set loki = this.attributes.get('loki') or [] %}
+            {% if trigger.platform == 'event' and trigger.event.event_type == 'nibe_jakso_loppu' %}
+              {{ (loki + [dict(trigger.event.data)])[-50:] }}
+            {% else %}{{ loki }}{% endif %}
+          tanaan: >
+            {% set loki = this.attributes.get('loki') or [] %}
+            {% if trigger.platform == 'event' and trigger.event.event_type == 'nibe_jakso_loppu' %}
+              {% set loki = loki + [dict(trigger.event.data)] %}{% endif %}
+            {% set pv = now().strftime('%Y-%m-%d') %}
+            {% set t = loki | selectattr('pvm', 'eq', pv) | list %}
+            {% set l = t | selectattr('lyhyt') | list %}
+            {% set ns = namespace(laskut={}) %}
+            {% for j in l %}{% for s in j.syyt %}
+              {% set ns.laskut = dict(ns.laskut, **{s: ns.laskut.get(s, 0) + 1}) %}
+            {% endfor %}{% endfor %}
+            {% set paa = (ns.laskut.items() | sort(attribute=1, reverse=true) | first)[0] if ns.laskut else none %}
+            {% set selitys = {
+                'kayttovesi': 'Käyttöveden lisälataukset, esimerkiksi suihkujen jälkeen. Tämä on normaalia.',
+                'ilp': 'Ilmalämpöpumppu lämmitti samaan aikaan. NIBEn huoneanturi näkee lämpimän, ja lattialämmityksen tarve loppuu nopeasti.',
+                'huone': 'Huone on jo NIBEn huoneasetuksen yläpuolella, joten huoneanturi pienentää lämmitystarvetta.',
+                'pieni_tarve': 'Lämmitystarve on pieni: laskettu menovesi on lähes huoneen ja paluuveden lämpöinen. Kompressori tuottaa lämpöä nopeammin kuin lattia ottaa sitä vastaan, joten tavoite täyttyy nopeasti.',
+                'tavoite': 'Laskettu menovesi muuttui kesken jaksojen, todennäköisesti NIBEn hinnan mukaisen ohjauksen takia.',
+                'tauko': 'Kompressori käynnistyy uudelleen heti minimitauon jälkeen: tarve syntyy nopeasti, mutta myös loppuu nopeasti.'} %}
+            {% set neuvo = {
+                'kayttovesi': 'Ei toimenpiteitä tarvita.',
+                'ilp': 'Laske ilmalämpöpumpun älyohjauksen perustasoa tai aamun esilämmitystä, tai pienennä NIBEn huoneanturin vaikutusta, jotta pumput eivät kilpaile.',
+                'huone': 'Laske NIBEn käyrän siirtoa (offset) tai huoneasetusta, jos huone on jatkuvasti asetusta lämpimämpi.',
+                'pieni_tarve': 'Lauhalla säällä tämä on tavallista. Pidempiä jaksoja saa NIBEn asteminuuttiasetuksella (käynnistysrajaa alemmas, esim. −60 → −120), huoltovalikosta tai asentajan kanssa. Offsetin nostaminen ei pidennä jaksoja vaan nostaa sisälämpöä.',
+                'tavoite': 'Hinnan mukainen ohjaus (Smart Price Adaption) toimii tarkoituksella näin. Jos jaksot ovat haitallisen lyhyitä, sen vaikutusta voi pienentää myUplinkissa.',
+                'tauko': 'Asteminuuttiasetuksen käynnistysrajan laskeminen harventaa käynnistyksiä.'} %}
+            {{ {'jaksot': t | count, 'lyhyet': l | count,
+                'keskikesto': ((t | map(attribute='kesto') | sum / t | count) | round(0) | int) if t | count > 0 else 0,
+                'paasyy': paa, 'laskut': ns.laskut,
+                'selitys': selitys.get(paa, 'Lyhyitä jaksoja ei ole tänään.' if l | count == 0 else 'Syy ei selviä mitatuista arvoista.'),
+                'neuvo': neuvo.get(paa, '')} }}
+
+automation:
+  # Jakso alkaa: talteen alkuhetken olosuhteet
+  - alias: NIBE-jaksot - jakso alkaa
+    mode: queued
+    trigger:
+      - platform: state
+        entity_id: sensor.f470_r_3x400v_status_compressor
+        to: Operating
+    action:
+      - event: nibe_jakso_alku
+        event_data:
+          alku: "{{ now().timestamp() | round(0) | int }}"
+          prioriteetti: "{{ states('sensor.f470_r_3x400v_priority') }}"
+          laskettu: "{{ states('sensor.f470_r_3x400v_calculated_supply_climate_system_1') | float(0) }}"
+          ilp_h: "{{ states('sensor.ilp_kayntiaika_tanaan') | float(0) }}"
+          ilp_tila: "{{ states('climate.olohuone') }}"
+
+  # Jakso päättyy: kesto, tauko, olosuhteet ja syiden päättely
+  - alias: NIBE-jaksot - jakso päättyy
+    mode: queued
+    trigger:
+      - platform: state
+        entity_id: sensor.f470_r_3x400v_status_compressor
+        from: Operating
+    action:
+      - variables:
+          a: "{{ state_attr('sensor.nibe_jaksot', 'avoin') or {} }}"
+          loki: "{{ state_attr('sensor.nibe_jaksot', 'loki') or [] }}"
+          loppu: "{{ now().timestamp() | round(0) | int }}"
+          alku: "{{ a.get('alku') or (trigger.from_state.last_changed.timestamp() | round(0) | int) }}"
+          kesto: "{{ ((loppu - alku) / 60) | round(0) | int }}"
+          tauko: >
+            {% set ed = loki[-1].loppu if loki | count > 0 else none %}
+            {{ ((alku - ed) / 60) | round(0) | int if ed is number and alku - ed < 6 * 3600 else none }}
+          pr_alku: "{{ a.get('prioriteetti', '') }}"
+          pr_loppu: "{{ states('sensor.f470_r_3x400v_priority') }}"
+          tyyppi: "{{ 'käyttövesi' if 'Hot water' in [pr_alku, pr_loppu] else 'lämmitys' }}"
+          ulko: "{{ states('sensor.f470_r_3x400v_outdoor_temperature') | float(0) }}"
+          laskettu: "{{ states('sensor.f470_r_3x400v_calculated_supply_climate_system_1') | float(0) }}"
+          laskettu_alku: "{{ a.get('laskettu', laskettu) | float(0) }}"
+          meno: "{{ states('sensor.f470_r_3x400v_supply_line_bt2') | float(0) }}"
+          paluu: "{{ states('sensor.f470_r_3x400v_return_line_bt3') | float(0) }}"
+          huone: "{{ states('sensor.f470_r_3x400v_room_temperature_bt50') | float(0) }}"
+          asetus: "{{ states('number.tekninen_tila_f470_r_3x400v_room_sensor_set_point_value_climate_system_1_heating') | float(22) }}"
+          ilp: >
+            {{ a.get('ilp_tila') == 'heat' or is_state('climate.olohuone', 'heat')
+               or states('sensor.ilp_kayntiaika_tanaan') | float(0) > a.get('ilp_h', 99) | float(99) + 0.01 }}
+          lyhyt: "{{ kesto < (15 if tyyppi == 'käyttövesi' else 25) }}"
+          syyt: >
+            {% set s = [] %}
+            {% if lyhyt %}
+              {% if tyyppi == 'käyttövesi' %}{% set s = s + ['kayttovesi'] %}
+              {% else %}
+                {% if ilp %}{% set s = s + ['ilp'] %}{% endif %}
+                {% if huone >= asetus + 0.5 %}{% set s = s + ['huone'] %}{% endif %}
+                {% if laskettu - paluu < 2 or laskettu <= huone + 1.5 %}{% set s = s + ['pieni_tarve'] %}{% endif %}
+                {% if (laskettu - laskettu_alku) | abs >= 1 %}{% set s = s + ['tavoite'] %}{% endif %}
+                {% if tauko is number and tauko <= 25 %}{% set s = s + ['tauko'] %}{% endif %}
+              {% endif %}
+            {% endif %}
+            {{ s }}
+      - condition: template
+        value_template: "{{ kesto >= 1 }}"
+      - event: nibe_jakso_loppu
+        event_data:
+          pvm: "{{ now().strftime('%Y-%m-%d') }}"
+          alku: "{{ alku }}"
+          loppu: "{{ loppu }}"
+          kesto: "{{ kesto }}"
+          tauko: "{{ tauko }}"
+          tyyppi: "{{ tyyppi }}"
+          ulko: "{{ ulko | round(1) }}"
+          laskettu: "{{ laskettu | round(1) }}"
+          meno: "{{ meno | round(1) }}"
+          paluu: "{{ paluu | round(1) }}"
+          huone: "{{ huone | round(1) }}"
+          ilp: "{{ ilp }}"
+          lyhyt: "{{ lyhyt }}"
+          syyt: "{{ syyt }}"

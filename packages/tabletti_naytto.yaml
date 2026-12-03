@@ -1,0 +1,361 @@
+# TABLETIN NÄYTÖN KIRKKAUS JA YÖTILA (Fully Kiosk -integraatio)
+# Tallenna: /config/packages/tabletti_naytto.yaml
+#
+# Toiminta:
+#   * Päivä / ilta / yö (MUUTETTU 2026-11-19): päivä = aurinko ylhäällä, ilta = herätyksestä
+#     auringonnousuun ja auringonlaskusta nukkumaanmenoon, yö = nukkumaanmenosta (oletus 22.30)
+#     herätykseen. Kirkkaudet säädettävissä (oletus 100 / 40 / 5 %).
+#   * Yöllä näytönsäästäjä (musta) käynnistyy 1 min käyttämättömyyden jälkeen.
+#     Fully Kioskin oma liiketunnistus (tabletin etukamera) herättää näytön,
+#     kun joku kulkee ohi -> näkymä näkyy himmeänä.
+#   * Kiireellinen huomio (ovi auki, jääkaappi lämmin, käyttövesi, auton lämmitysmuistutus):
+#     näyttö herää täyteen kirkkauteen. Muut huomiot eivät muuta kirkkautta.
+#   * Valinnainen: kun kukaan ei ole kotona, näyttö sammuu (oletuksena pois päältä,
+#     koska vaatii että kaikkien puhelinten kotona-tieto toimii).
+#   * Päivällä ja illalla mahdollinen näytönsäästäjä suljetaan automaattisesti.
+#   * (POISTETTU 2026-11-19: kirkkaus keittiön valoisuuden mukaan ja herätys keittiön
+#     liiketunnistimella. IKEAn anturi reagoi valoon vain satunnaisesti, ja se on poistettu.)
+#   * HUOM: kameran liiketunnistus ei toimi pimeässä. Jos eteinen on yöllä pimeä,
+#     kytke "Yöllä näyttö pysyy himmeänä": näyttö ei pimene kokonaan, vaan näkyy
+#     yökirkkaudella (oletus 5 %).
+#   * YÖKÄYTTÖ (lisätty 2026-11-25): kun tablettia käytetään yöllä (sivu vaihtuu tai
+#     näytönsäästäjä suljetaan kosketuksella), kirkkaus nousee yökäytön kirkkauteen
+#     (oletus 40 %) ja palaa yökirkkauteen 2 min viimeisen käytön jälkeen
+#     (timer.tabletti_yokaytto). Fully Kiosk päivittää tiedot noin 30 s välein, joten
+#     kirkkaus nousee viimeistään puolen minuutin kuluttua ensimmäisestä sivunvaihdosta.
+#   * Asetukset: tablettinäkymä -> Turva -> "Tabletin näyttö".
+#
+# ENNEN KÄYTTÖÖNOTTOA
+#   1. Fully Kiosk -entiteetit haetaan automaattisesti (suomen- tai englanninkieliset
+#      nimet). Jos jokin puuttuu, Home Assistant näyttää ilmoituksen, jossa on lista
+#      kaikista löydetyistä Fully Kiosk -entiteeteistä.
+#   2. Androidissa: Asetukset -> Näyttö -> Mukautuva kirkkaus POIS, ja Fully Kioskille
+#      lupa "Muuta järjestelmäasetuksia".
+#   3. Fully Kioskissa tabletilla: Settings -> Motion Detection (PLUS):
+#        - Enable Visual Motion Detection: päälle
+#        - Turn Screen On on Motion: päälle
+#        - Exit Screensaver on Motion: päälle
+#      ja Settings -> Device Management: Keep Screen On: päälle.
+#      Fully pyytää kameran käyttöluvan; salli se.
+
+template:
+  - sensor:
+      # Jakso (MUUTETTU 2026-11-19): aurinko ja herätys ohjaavat, nukkumaanmeno on säädettävä.
+      #   yö    nukkumaanmenosta (oletus 22.30) herätykseen (sensor.heratys_tanaan); jos tänään
+      #         ei ole herätystä, "aamu ilman herätystä" -aikaan (oletus 7.00)
+      #   ilta  herätyksestä auringonnousuun ja auringonlaskusta nukkumaanmenoon
+      #   päivä aurinko horisontin yläpuolella
+      - name: Tabletti nayttojakso
+        unique_id: tabletti_nayttojakso
+        icon: mdi:theme-light-dark
+        state: >
+          {% set n = now() %}
+          {% set yo_s = states('input_datetime.tabletti_yo_alkaa') %}
+          {% set yo = today_at(yo_s if yo_s not in ['unknown', 'unavailable'] else '22:30') %}
+          {% set h = states('sensor.heratys_tanaan') %}
+          {% set a_s = states('input_datetime.tabletti_aamu_alkaa') %}
+          {% set aamu = today_at(h) if h not in ['ei', 'unknown', 'unavailable', ''] else
+                        today_at(a_s if a_s not in ['unknown', 'unavailable'] else '07:00') %}
+          {% if n >= yo or n < aamu %}yo
+          {% elif is_state('sun.sun', 'above_horizon') %}paiva
+          {% else %}ilta{% endif %}
+        attributes:
+          aamu: >
+            {% set h = states('sensor.heratys_tanaan') %}
+            {% set a_s = states('input_datetime.tabletti_aamu_alkaa') %}
+            {{ h if h not in ['ei', 'unknown', 'unavailable', ''] else (a_s[:5] if a_s not in ['unknown', 'unavailable'] else '07:00') }}
+          # tämän päivän ajat (packages/aurinko.yaml)
+          nousu: "{{ state_attr('sensor.aurinko_tanaan', 'nousu') | int(0) | timestamp_custom('%H.%M') if state_attr('sensor.aurinko_tanaan', 'nousu') | is_number else none }}"
+          lasku: "{{ state_attr('sensor.aurinko_tanaan', 'lasku') | int(0) | timestamp_custom('%H.%M') if state_attr('sensor.aurinko_tanaan', 'lasku') | is_number else none }}"
+
+input_boolean:
+  tabletti_naytto_ohjaus:
+    name: Tabletin näytön automaattinen ohjaus
+    icon: mdi:tablet-dashboard
+  tabletti_naytto_alustettu:
+    name: Tabletin näyttöasetukset alustettu
+  tabletti_yokaytto_alustettu:
+    name: Tabletin yökäytön oletus asetettu
+  tabletti_naytto_sammuta_poissa:
+    name: Sammuta tabletin näyttö, kun kukaan ei ole kotona
+    icon: mdi:home-export-outline
+  # Kameran liiketunnistus ei toimi pimeässä (kamera ei näe). Kun tämä on päällä,
+  # näyttö ei yöllä pimene kokonaan vaan pysyy yökirkkaudella himmeänä.
+  tabletti_yo_himmea:
+    name: Yöllä näyttö pysyy himmeänä (ei pimene)
+    icon: mdi:weather-night
+input_number:
+  tabletti_kirkkaus_paiva:
+    name: Kirkkaus päivällä
+    min: 1
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:brightness-7
+  tabletti_kirkkaus_ilta:
+    name: Kirkkaus illalla
+    min: 1
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:brightness-6
+  tabletti_kirkkaus_yo:
+    name: Kirkkaus yöllä
+    min: 1
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:brightness-4
+  tabletti_kirkkaus_yokaytto:
+    name: Kirkkaus yöllä käytön aikana
+    min: 1
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:brightness-5
+  tabletti_saastaja_yo:
+    name: Yöllä näyttö pimenee käyttämättömänä
+    min: 15
+    max: 600
+    step: 15
+    unit_of_measurement: s
+    icon: mdi:timer-outline
+
+timer:
+  tabletti_yokaytto:
+    name: Tabletin yökäyttö (kirkkaampi näyttö)
+    duration: "00:02:00"
+    icon: mdi:gesture-tap
+
+input_datetime:
+  tabletti_aamu_alkaa:
+    name: Aamu alkaa, jos herätystä ei ole
+    has_date: false
+    has_time: true
+  # ei enää käytössä (ilta alkaa auringonlaskusta), säilytetty vanhojen asetusten takia
+  tabletti_ilta_alkaa:
+    name: Ilta alkaa klo (ei käytössä)
+    has_date: false
+    has_time: true
+  tabletti_yo_alkaa:
+    name: Nukkumaanmeno (yökirkkaus alkaa)
+    has_date: false
+    has_time: true
+
+automation:
+  # Oletusarvot vain kerran (ei "initial", koska se kumoaisi omat muutokset joka käynnistyksessä)
+  - alias: Tabletin näyttö - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+      - platform: state
+        entity_id: input_boolean.tabletti_naytto_alustettu
+        to: "off"
+    condition:
+      - condition: state
+        entity_id: input_boolean.tabletti_naytto_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.tabletti_kirkkaus_paiva }
+        data: { value: 100 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.tabletti_kirkkaus_ilta }
+        data: { value: 40 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.tabletti_kirkkaus_yo }
+        data: { value: 5 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.tabletti_saastaja_yo }
+        data: { value: 60 }
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.tabletti_aamu_alkaa }
+        data: { time: "07:00:00" }
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.tabletti_ilta_alkaa }
+        data: { time: "21:00:00" }
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.tabletti_yo_alkaa }
+        data: { time: "22:30:00" }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.tabletti_naytto_ohjaus }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.tabletti_naytto_alustettu }
+
+  - alias: Tabletin näyttö - yökäytön oletus
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.tabletti_yokaytto_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.tabletti_kirkkaus_yokaytto }
+        data: { value: 40 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.tabletti_yokaytto_alustettu }
+
+  # Yökäyttö: sivunvaihto tai näytönsäästäjän sulkeminen yöllä käynnistää (tai jatkaa) 2 min ajastimen
+  - alias: Tabletin näyttö - yökäyttö
+    mode: queued
+    max: 3
+    trigger:
+      - platform: state
+        entity_id: sensor.kayttajan_tomi_tab_s9_fe_nykyinen_sivu
+      - platform: state
+        entity_id: switch.kayttajan_tomi_tab_s9_fe_naytonsaastaja
+        from: "on"
+        to: "off"
+    condition:
+      - condition: state
+        entity_id: sensor.tabletti_nayttojakso
+        state: "yo"
+      - condition: template
+        value_template: >
+          {{ trigger.from_state is not none and trigger.to_state is not none
+             and trigger.from_state.state not in ['unknown', 'unavailable']
+             and trigger.to_state.state not in ['unknown', 'unavailable'] }}
+    action:
+      - action: timer.start
+        target: { entity_id: timer.tabletti_yokaytto }
+
+  - alias: Tabletin näytön kirkkaus
+    mode: restart
+    trigger:
+      - platform: state
+        entity_id: sensor.tabletti_nayttojakso
+      - platform: state
+        entity_id:
+          - input_number.tabletti_kirkkaus_paiva
+          - input_number.tabletti_kirkkaus_ilta
+          - input_number.tabletti_kirkkaus_yo
+          - input_number.tabletti_saastaja_yo
+          - input_boolean.tabletti_naytto_ohjaus
+          - input_boolean.tabletti_naytto_sammuta_poissa
+          - input_boolean.tabletti_yo_himmea
+          - input_number.tabletti_kirkkaus_yokaytto
+          - timer.tabletti_yokaytto
+      # Kotoa lähtö vasta 2 min viiveellä (puhelimen epätarkka sijainti voi heittää hetkeksi
+      # "poissa"-tilaan), kotiin tulo heti
+      - platform: numeric_state
+        entity_id: zone.home
+        below: 1
+        for: "00:02:00"
+      - platform: numeric_state
+        entity_id: zone.home
+        above: 0
+      - platform: state
+        entity_id: binary_sensor.tabletti_huomio_kiireellinen
+      - platform: state
+        entity_id: input_boolean.kuvaustila
+      # Tabletti palasi verkkoon tai HA käynnistyi: asetukset uudelleen
+      # (Tabletin paluu verkkoon katetaan 30 min välein tehtävällä tarkistuksella)
+      - platform: homeassistant
+        event: start
+      - platform: time_pattern
+        minutes: "/30"
+    condition:
+      - condition: state
+        entity_id: input_boolean.tabletti_naytto_ohjaus
+        state: "on"
+    action:
+      - variables:
+          # ---- Fully Kiosk -entiteetit haetaan automaattisesti integraatiosta ----
+          # Toimii sekä englannin- että suomenkielisillä nimillä
+          # (esim. number.tabletti_screen_brightness / number.tabletti_nayton_kirkkaus).
+          fk: "{{ integration_entities('fully_kiosk') }}"
+          naytto: >
+            {{ fk | select('match', 'switch\\.') | select('search', '(_screen|_naytto)$') | first | default('') }}
+          saastaja: >
+            {{ fk | select('match', 'switch\\.') | select('search', '(screensaver|naytonsaastaja)$') | first | default('') }}
+          kirkkaus: >
+            {{ fk | select('match', 'number\\.') | select('search', '(screen_brightness|nayton_kirkkaus)$') | first | default('') }}
+          saastaja_kirkkaus: >
+            {{ fk | select('match', 'number\\.') | select('search', '(screensaver_brightness|saastajan_kirkkaus)$') | first | default('') }}
+          saastaja_ajastin: >
+            {{ fk | select('match', 'number\\.') | select('search', '(screensaver_timer|saastajan?_ajastin)$') | first | default('') }}
+          liike: >
+            {{ fk | select('match', 'switch\\.') | select('search', '(motion|liike)') | first | default('') }}
+          # ---- Laskenta ----
+          jakso: "{{ states('sensor.tabletti_nayttojakso') }}"
+          kotona: "{{ states('zone.home') | int(1) > 0 }}"
+          # Huomio tai kuvaustila (packages/kuvaustila.yaml): täysi kirkkaus, ei näytönsäästäjää
+          # Vain kiireellinen huomio (ovi auki, jääkaappi lämmin, käyttövesi, auton lämmitysmuistutus)
+          # kirkastaa näytön; muut huomiot näkyvät listassa muuttamatta kirkkautta
+          huomio: "{{ is_state('binary_sensor.tabletti_huomio_kiireellinen', 'on') or is_state('input_boolean.kuvaustila', 'on') }}"
+          # Kirkkaus: kiireellinen huomio tai kuvaustila = 100 %, muuten jakson (päivä/ilta/yö) kirkkaus
+          yokaytto: "{{ jakso == 'yo' and is_state('timer.tabletti_yokaytto', 'active') }}"
+          prosentti: >
+            {{ 100 if huomio else (states('input_number.tabletti_kirkkaus_yokaytto') | float(40) if yokaytto
+               else states('input_number.tabletti_kirkkaus_' ~ jakso) | float(50)) }}
+          # Fully Kioskin kirkkaus on 0-255
+          arvo: "{{ (prosentti * 2.55) | round(0) | int }}"
+          # Näytönsäästäjä vain yöllä (0 = pois käytöstä), ei jos "yöllä himmeänä" on päällä
+          yo_himmea: "{{ is_state('input_boolean.tabletti_yo_himmea', 'on') }}"
+          saastaja_s: >
+            {{ states('input_number.tabletti_saastaja_yo') | int(60)
+               if jakso == 'yo' and not huomio and not yo_himmea and not yokaytto else 0 }}
+      - if:
+          - condition: template
+            value_template: "{{ kirkkaus == '' or saastaja_ajastin == '' or naytto == '' }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              notification_id: tabletti_naytto_entiteetit
+              title: "Tabletin näyttö: Fully Kiosk -entiteettejä puuttuu"
+              message: >
+                Löydetyt: näyttö={{ naytto or '–' }}, kirkkaus={{ kirkkaus or '–' }},
+                säästäjän ajastin={{ saastaja_ajastin or '–' }}, säästäjän kirkkaus={{ saastaja_kirkkaus or '–' }},
+                säästäjä={{ saastaja or '–' }}, liike={{ liike or '–' }}.
+                Kaikki Fully Kiosk -entiteetit: {{ fk | join(', ') }}
+      - if:
+          - condition: template
+            # Sammutus tyhjässä talossa vain, jos se on kytketty päälle asetuksista
+            # (oletuksena pois, koska kotona-tieto ei ole kaikilla puhelimilla luotettava)
+            value_template: >
+              {{ is_state('input_boolean.tabletti_naytto_sammuta_poissa', 'on') and not kotona and not huomio }}
+        then:
+          - action: switch.turn_off
+            continue_on_error: true
+            target: { entity_id: "{{ naytto }}" }
+        else:
+          - action: switch.turn_on
+            continue_on_error: true
+            target: { entity_id: "{{ naytto }}" }
+          - action: switch.turn_on          # Fullyn kameran liiketunnistus päälle
+            continue_on_error: true
+            target: { entity_id: "{{ liike }}" }
+          - action: number.set_value
+            continue_on_error: true
+            target: { entity_id: "{{ kirkkaus }}" }
+            data: { value: "{{ arvo }}" }
+          # Tyhjä entiteetti kaataisi koko automaation (continue_on_error ei auta),
+          # joten säästäjän asetukset vain, jos entiteetti löytyi
+          - if:
+              - condition: template
+                value_template: "{{ saastaja_kirkkaus != '' }}"
+            then:
+              - action: number.set_value
+                continue_on_error: true
+                target: { entity_id: "{{ saastaja_kirkkaus }}" }
+                data: { value: 0 }
+          - if:
+              - condition: template
+                value_template: "{{ saastaja_ajastin != '' }}"
+            then:
+              - action: number.set_value
+                continue_on_error: true
+                target: { entity_id: "{{ saastaja_ajastin }}" }
+                data: { value: "{{ saastaja_s }}" }
+          # Päivällä ja illalla sekä huomion tullessa käynnissä oleva näytönsäästäjä suljetaan
+          - if:
+              - condition: template
+                value_template: "{{ huomio or jakso != 'yo' or yo_himmea }}"
+            then:
+              - action: switch.turn_off
+                continue_on_error: true
+                target: { entity_id: "{{ saastaja }}" }

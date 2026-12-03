@@ -1,0 +1,1096 @@
+# TESLAN LATAUKSEN OPTIMOINTI
+#   Vaihe 1: suunnitelma (halvin latausjakso, minimi, hintaraja, Pitkä matka, latausloki)
+#   Vaihe 2: latauksen ohjaus (kytkin "Ohjaa latausta automaattisesti", oletuksena pois)
+#   Vaihe 3: latausteho varteittain talon opitusta kulutuksesta (Defa Balancer -arvio)
+# Tallenna: /config/packages/tesla_latausoptimointi.yaml
+#
+# Laskee vartin välein halvimman yhtenäisen latausjakson:
+#   * tarvittava energia = (tavoite - varaustaso) x akun koko / 0,9 (latauksen hyötysuhde)
+#   * kesto = energia / arvioitu latausteho (oletus 9 kW: varovainen arvio, koska Defa Balancer
+#     rajoittaa latausta, kun talo kuluttaa paljon; 11 kW on laturin maksimi)
+#   * jakso alkaa aikaisintaan nyt ja päättyy viimeistään "valmis viimeistään" -kellonaikaan
+#   * valitaan aloitusvartti, jolla jakson kokonaishinta (sis. siirto, verot, ALV) on pienin
+#   * NELJÄ PYKÄLÄÄ (24.11.2026). Hintarajat verrataan MYYNTIHINTAAN (pörssi + marginaali, alv 0),
+#     ei kokonaishintaan. Myyntihinta lasketaan kokonaishinnasta: kok / (1 + ALV) - siirto - vero.
+#       1. Varmuusraja (oletus 25 %): ladataan heti, oli hinta mikä tahansa.
+#       2. Välitaso (oletus 50 %): ladataan, jos halvimman jakson myyntihinta on alle välitason
+#          hintarajan (oletus 30 c/kWh).
+#       3. Normaalilataus (oletus 80 %): ladataan, jos halvimman jakson myyntihinta on alle
+#          normaalilatauksen hintarajan (oletus 20 c/kWh).
+#       4. Pitkä matka (oletus 97 %, painikkeella): ladataan hinnasta riippumatta, mutta kuten
+#          muutkin halvimpaan jaksoon (ero normaalilataukseen on vain prosentti). Auton oma
+#          latausraja nostetaan samaksi vasta jakson alkaessa (ilman ohjausta heti). Kytkeytyy pois, kun auto lähtee kotoa (tai viimeistään
+#          24 h:n päästä), ja auton latausraja palautetaan entiseksi.
+#     Tavoitteeksi valitaan korkein pykälä, jonka hintaehto täyttyy.
+#   * Uudelleenlatauksen kynnys (input_number.tesla_uudelleenlataus_kynnys, oletus 2 %-yks.,
+#     25.11.2026): kun akku on jo ladattu ja varaus laskee seistessä hieman, uutta latausta ei
+#     aloiteta ennen kuin vaje on vähintään kynnyksen verran (turhat yöheräämiset pois).
+#     0 = ladataan aina tavoitteeseen. Pitkä matka ja Lataa nyt eivät käytä kynnystä.
+#   * Auto herätetään ennen latauksen käynnistystä (Tessien Herätä-painike): nukkuva auto ei
+#     reagoinut latauskomentoon 25.11. yöllä. Käynnistystä yritetään kahdesti. Halvin jakso on sama
+#     kokonais- ja myyntihinnalla (siirto ja vero ovat vakioita), joten jakso valitaan kokonaishinnasta.
+# Hinnat: sensor.tabletti_sahkon_hinnat (packages/tabletti.yaml).
+#
+#   sensor.tesla_latausloki         30 viimeisintä kotilatausta (attribuutti loki): toteutunut aika,
+#                                    kWh ja hinta (nykyinen ajastus, esim. Teslan oma) sekä samalle
+#                                    energialle laskettu hinta suunnitelman jaksossa (s_eur) ja
+#                                    heti kytkemisestä aloitettuna (h_eur)
+#   sensor.tesla_suunnitelma_ennen_latausta   suunnitelma ennen latauksen alkua (vertailukohta)
+#   sensor.tesla_lataussuunnitelma   tila: suunniteltu / minimi_heti / liian_kallis / ei_tarvetta /
+#                                          ei_kytketty / ei_kotona / ei_mahdu / ei_hintoja
+#                                    attribuutit: alku, loppu (aikaleima s), kwh, kesto_min,
+#                                          keskihinta (c/kWh), hinta_eur, heti_eur, teksti
+#
+# VAIHE 2: OHJAUS (input_boolean.tesla_latausohjaus)
+#   binary_sensor.tesla_pitaisi_ladata kertoo, pitäisikö auton ladata nyt; syy ja selitys:
+#   sensor.tesla_latausohjaus_syy (attribuutti teksti).
+#   Ohjausautomaatio käynnistää ja pysäyttää latauksen (switch.rutinoffi_charge) sen mukaan:
+#     * lataa: akku alle minimin, halvin jakso käynnissä, lataus ei muuten ehdi valmiiksi,
+#       tai "Lataa nyt" on päällä
+#     * kun halvin jakso on alkanut, se lukitaan: lataus jatkuu tavoitteeseen asti, vaikka
+#       suunnitelma laskettaisiin kesken uudelleen (ei edestakaista käynnistelyä)
+#     * pysäyttää: auto lataa muulloin (esim. heti kaapelin kytkemisen jälkeen tai Teslan
+#       oman ajastuksen mukaan) tai on jo tavoitteessa
+#   Turvarajat:
+#     * toimii vain, kun auto on kotona ja kaapeli kiinni
+#     * ei koskaan pysäytä latausta, kun auton esilämmitys tai akun lämmitin on päällä
+#       (auto ottaa silloin virtaa verkosta, ja pysäytys voisi keskeyttää esilämmityksen)
+#     * komento enintään kerran 2 minuutissa; jos lataus ei käynnisty, ilmoitus puhelimeen
+#     * jos auton latausraja on tavoitetta pienempi, se nostetaan tavoitteeseen
+#     * kun ohjaus kytketään pois, lataus käynnistetään (auto palaa omaan toimintaansa)
+#   Teslan oma ajastettu lataus kannattaa kytkeä autosta pois, kun ohjaus on päällä.
+#   Latausteho opitaan lokista: arvio = viiden viimeisimmän vähintään 30 min latauksen
+#   keskiteho (pyöristys alaspäin 0,5 kW:iin).
+#
+# VAIHE 3: BALANCER-ARVIO (input_boolean.tesla_balancer_arvio, oletuksena päällä)
+#   sensor.talon_kulutusprofiili oppii P1-mittarista talon kulutuksen jokaiselle vuorokauden
+#   vartille (96 kpl): kuormittuneimman vaiheen teho ilman auton latausta (profiili_max) ja
+#   kokonaisteho (profiili). Näyte kerran minuutissa, vartin keskiarvo päivitetään profiiliin
+#   painolla 25 % (sopeutuu sään ja tapojen muutoksiin muutamassa päivässä).
+#   Suunnitelma laskee jokaiselle vartille auton latausvirran:
+#     virta = min(auton latausvirta, pääsulake - varmuusvara - talon max-vaiheen virta)
+#     teho  = virta x 3 x 230 V x 0,94 (alle 6 A: auto ei lataa sillä vartilla)
+#   ja valitsee halvimman jakson, jossa tarvittava energia ehtii latautua. Ennen kuin
+#   profiili on valmis (jokainen vartti nähty), käytetään auton latausvirtaa sellaisenaan.
+#   Pääsulake (oletus 25 A) ja varmuusvara (oletus 2 A) säädetään Auto-välilehdeltä.
+
+input_number:
+  tesla_lataus_tavoite:
+    name: Normaalilataus
+    min: 50
+    max: 100
+    step: 5
+    unit_of_measurement: "%"
+    icon: mdi:battery-charging-80
+  tesla_akku_kwh:
+    name: Akun koko
+    min: 40
+    max: 120
+    step: 0.1
+    mode: box
+    unit_of_measurement: kWh
+    icon: mdi:car-battery
+  tesla_lataus_teho_arvio:
+    name: Arvioitu latausteho
+    min: 2
+    max: 11
+    step: 0.5
+    unit_of_measurement: kW
+    icon: mdi:ev-station
+  tesla_lataus_minimi:
+    name: Varmuusraja (ladataan aina)
+    min: 10
+    max: 60
+    step: 5
+    unit_of_measurement: "%"
+    icon: mdi:battery-alert-variant-outline
+  tesla_lataus_hintaraja:
+    name: Hintaraja normaalilataukselle (myyntihinta, alv 0)
+    min: 0
+    max: 100
+    step: 1
+    mode: box
+    unit_of_measurement: c/kWh
+    icon: mdi:cash-lock
+  tesla_lataus_vali:
+    name: Välitaso
+    min: 20
+    max: 90
+    step: 5
+    unit_of_measurement: "%"
+    icon: mdi:battery-50
+  tesla_uudelleenlataus_kynnys:
+    name: Uudelleenlatauksen kynnys (vaje tavoitteesta)
+    min: 0
+    max: 5
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:battery-sync
+  tesla_lataus_hintaraja_vali:
+    name: Hintaraja välitasolle (myyntihinta, alv 0)
+    min: 0
+    max: 100
+    step: 1
+    mode: box
+    unit_of_measurement: c/kWh
+    icon: mdi:cash-lock-open
+  tesla_matka_tavoite:
+    name: Pitkän matkan tavoite
+    min: 80
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    icon: mdi:road-variant
+  # auton oma latausraja ennen Pitkä matka -tilaa (palautetaan tilan päättyessä)
+  tesla_latausraja_ennen:
+    name: Auton latausraja ennen pitkää matkaa
+    min: 50
+    max: 100
+    step: 1
+    mode: box
+    unit_of_measurement: "%"
+
+  # Vaihe 3
+  talon_paasulake:
+    name: Talon pääsulake
+    min: 16
+    max: 63
+    step: 1
+    mode: box
+    unit_of_measurement: A
+    icon: mdi:fuse
+  tesla_balancer_vara:
+    name: Balancerin varmuusvara
+    min: 0
+    max: 10
+    step: 0.5
+    unit_of_measurement: A
+    icon: mdi:shield-half-full
+
+input_datetime:
+  tesla_lataus_valmis:
+    name: Lataus valmis viimeistään
+    has_date: false
+    has_time: true
+
+input_boolean:
+  tesla_latausopt_alustettu:
+    name: Latausoptimoinnin oletukset asetettu
+  tesla_latausopt_alustettu_v2:
+    name: Latausoptimoinnin oletukset asetettu (minimi, hintaraja, matka)
+  tesla_pitka_matka:
+    name: Pitkä matka huomenna
+    icon: mdi:road-variant
+  # Vaihe 2
+  tesla_latausohjaus:
+    name: Ohjaa latausta automaattisesti
+    icon: mdi:ev-plug-type2
+  tesla_lataa_nyt:
+    name: Lataa nyt (ohita suunnitelma)
+    icon: mdi:flash
+  tesla_ohjaus_lukittu:
+    name: Latausjakso lukittu
+  # käynnistys epäonnistui: ei uusia yrityksiä ennen kuin tilanne muuttuu
+  tesla_kaynnistys_epaonnistui:
+    name: Teslan latauksen käynnistys epäonnistui
+  # Vaihe 3
+  tesla_balancer_arvio:
+    name: Ota talon kulutus huomioon (Balancer)
+    icon: mdi:home-lightning-bolt-outline
+  tesla_latausopt_alustettu_v3:
+    name: Latausoptimoinnin oletukset asetettu (Balancer)
+  tesla_latausopt_alustettu_v4:
+    name: Latausoptimoinnin oletukset asetettu (välitaso)
+  tesla_latausopt_alustettu_v5:
+    name: Latausoptimoinnin oletukset asetettu (uudelleenlatauksen kynnys)
+  # tabletin latausrajojen säätimet näkyvät vain, kun tämä on päällä (avaus vaatii vahvistuksen)
+  tesla_rajat_muokkaus:
+    name: Latausrajojen muokkaus auki
+    icon: mdi:lock-open-variant
+
+template:
+  # Vaihe 2: pitäisikö auton ladata nyt (sensor = syy, binary_sensor = kyllä/ei)
+  - sensor:
+      - name: Tesla latausohjaus syy
+        unique_id: tesla_latausohjaus_syy
+        icon: mdi:ev-station
+        state: >
+          {% set s = 'sensor.tesla_lataussuunnitelma' %}
+          {% set soc = states('sensor.rutinoffi_akun_varaustaso') | float(-1) %}
+          {% set tavoite = state_attr(s, 'tavoite') | float(80) %}
+          {% set minimi = states('input_number.tesla_lataus_minimi') | float(25) %}
+          {% set alku = state_attr(s, 'alku') %}
+          {% set loppu = state_attr(s, 'loppu') %}
+          {% set nyt = now().timestamp() %}
+          {% if soc < 0 %}ei_tietoa
+          {% elif not (is_state('device_tracker.rutinoffi_sijainti', 'home') and is_state('binary_sensor.rutinoffi_latauskaapeli', 'on')) %}ei_kytketty
+          {% elif is_state('input_boolean.tesla_lataa_nyt', 'on') %}{{ 'tavoite' if soc >= tavoite else 'lataa_nyt' }}
+          {% elif soc < minimi %}minimi
+          {% elif soc >= tavoite %}tavoite
+          {% elif is_state('input_boolean.tesla_ohjaus_lukittu', 'on') %}jakso_kesken
+          {% elif soc >= tavoite - states('input_number.tesla_uudelleenlataus_kynnys') | float(2) and soc > tavoite - 100
+                  and states('input_number.tesla_uudelleenlataus_kynnys') | float(2) > 0 and not state_attr(s, 'pitka_matka') %}tavoite
+          {% elif states(s) in ['suunniteltu', 'minimi_heti'] and alku | is_number and loppu | is_number
+                  and alku | float <= nyt < loppu | float %}jakso
+          {% elif states(s) == 'ei_mahdu' or state_attr(s, 'jatko') == 'ei_mahdu' %}ei_ehdi
+          {% elif states(s) == 'liian_kallis' or state_attr(s, 'jatko') == 'liian_kallis' %}liian_kallis
+          {% else %}odottaa{% endif %}
+        attributes:
+          teksti: >
+            {% set k = {'ei_tietoa': 'Auton varaustasoa ei saada', 'ei_kytketty': 'Auto ei ole kotona kytkettynä',
+                        'lataa_nyt': 'Lataa nyt: ladataan tavoitteeseen hinnasta riippumatta',
+                        'minimi': 'Akku alle varmuusrajan: ladataan', 'tavoite': 'Akku on tavoitteessa',
+                        'jakso_kesken': 'Halvin jakso käynnissä: ladataan tavoitteeseen',
+                        'jakso': 'Halvin jakso alkoi: ladataan', 'ei_ehdi': 'Ei ehdi muuten valmiiksi: ladataan heti',
+                        'liian_kallis': 'Ei ladata: myyntihinta ylittää hintarajat', 'odottaa': 'Odottaa halvinta jaksoa'} %}
+            {% set syy = states('sensor.tesla_latausohjaus_syy') %}
+            {% set lataa = states('sensor.rutinoffi_lataa') in ['charging', 'starting'] or states('sensor.rutinoffi_laturin_teho') | float(0) > 0.5 %}
+            {% set lammitys = not is_state('climate.rutinoffi_ilmasto', 'off')
+               or is_state('binary_sensor.rutinoffi_esi_ilmastointi_kaytossa', 'on')
+               or is_state('binary_sensor.rutinoffi_akun_lammitin', 'on') %}
+            {% if lataa and lammitys and syy in ['tavoite', 'odottaa', 'liian_kallis'] %}Latautuu esilämmityksen aikana (lämpö verkosta, ei akusta)
+            {% else %}{{ k.get(syy, '') }}{% endif %}
+  - binary_sensor:
+      - name: Tesla pitäisi ladata
+        unique_id: tesla_pitaisi_ladata
+        icon: mdi:ev-station
+        state: "{{ states('sensor.tesla_latausohjaus_syy') in ['lataa_nyt', 'minimi', 'jakso', 'jakso_kesken', 'ei_ehdi'] }}"
+
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+        seconds: 40
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id:
+          - binary_sensor.rutinoffi_latauskaapeli
+          - device_tracker.rutinoffi_sijainti
+          - input_number.tesla_lataus_tavoite
+          - input_number.tesla_akku_kwh
+          - input_number.tesla_lataus_teho_arvio
+          - input_number.talon_paasulake
+          - input_number.tesla_balancer_vara
+          - input_boolean.tesla_balancer_arvio
+          - number.rutinoffi_latausvirta
+          - input_number.tesla_lataus_minimi
+          - input_number.tesla_lataus_hintaraja
+          - input_number.tesla_lataus_vali
+          - input_number.tesla_lataus_hintaraja_vali
+          - input_number.tesla_uudelleenlataus_kynnys
+          - input_number.tesla_matka_tavoite
+          - input_boolean.tesla_pitka_matka
+          - input_datetime.tesla_lataus_valmis
+    actions:
+      - variables:
+          s: >
+            {#- halvin yhtenäinen jakso energiamäärälle kwh. p = [[aikaleima, c/kWh, kW], ...];
+                teho vaihtelee varteittain (Balancer-arvio). Palauttaa i (alkuindeksi), loppu (aikaleima),
+                n (vartteja), keski (c/kWh), heti (c/kWh ensimmäisestä vapaasta vartista) ja teho (kW, ka.) -#}
+            {% macro ikkuna(p, kwh) -%}
+              {%- set m = namespace(i=none, summa=0, loppu=none, n=0, heti=none, e=0) -%}
+              {%- if kwh > 0 -%}
+                {%- for i in range(p | count) -%}
+                  {%- set k = namespace(e=0, c=0, j=i, ok=false, loppu=none) -%}
+                  {%- for j in range(i, p | count) -%}
+                    {%- if j > i and p[j][0] - p[j - 1][0] != 900 %}{% break %}{% endif -%}
+                    {%- set ota = [p[j][2] / 4, kwh - k.e] | min -%}
+                    {%- set k.e = k.e + ota -%}{%- set k.c = k.c + ota * p[j][1] -%}
+                    {%- if k.e >= kwh - 0.001 -%}
+                      {%- set k.ok = true -%}
+                      {%- set k.loppu = p[j][0] + 900 * (ota / (p[j][2] / 4) if p[j][2] > 0 else 1) -%}
+                      {%- set k.j = j -%}{% break -%}
+                    {%- endif -%}
+                  {%- endfor -%}
+                  {%- if k.ok -%}
+                    {%- if m.heti is none %}{% set m.heti = k.c / kwh %}{% endif -%}
+                    {%- if m.i is none or k.c < m.summa - 0.0001 -%}
+                      {%- set m.i = i %}{% set m.summa = k.c %}{% set m.loppu = k.loppu %}{% set m.n = k.j - i + 1 -%}
+                    {%- endif -%}
+                  {%- endif -%}
+                {%- endfor -%}
+              {%- endif -%}
+              {{ {'i': m.i, 'loppu': m.loppu, 'n': m.n,
+                  'keski': (m.summa / kwh) if m.i is not none else none,
+                  'heti': m.heti,
+                  'teho': (kwh / ((m.loppu - p[m.i][0]) / 3600)) if m.i is not none and m.loppu > p[m.i][0] else none} | to_json }}
+            {%- endmacro %}
+            {% set h = 'sensor.tabletti_sahkon_hinnat' %}
+            {% set nyt = now().timestamp() %}
+            {% set soc = states('sensor.rutinoffi_akun_varaustaso') | float(-1) %}
+            {% set matka = is_state('input_boolean.tesla_pitka_matka', 'on') %}
+            {% set tavoite = states('input_number.tesla_matka_tavoite') | float(97) if matka
+                             else states('input_number.tesla_lataus_tavoite') | float(80) %}
+            {% set minimi = states('input_number.tesla_lataus_minimi') | float(25) %}
+            {% set raja = states('input_number.tesla_lataus_hintaraja') | float(1000) %}
+            {% set vali = states('input_number.tesla_lataus_vali') | float(50) %}
+            {% set raja_vali = states('input_number.tesla_lataus_hintaraja_vali') | float(1000) %}
+            {#- myyntihinta (pörssi + marginaali, alv 0) kokonaishinnasta -#}
+            {% set alv_k = 1 + state_attr(h, 'alv') | float(25.5) / 100 %}
+            {% set kiinteat = state_attr(h, 'siirto') | float(0) + state_attr(h, 'vero') | float(0) %}
+            {% set akku = states('input_number.tesla_akku_kwh') | float(78.1) %}
+            {#- vaihe 3: latausteho varteittain. Auton virta (A) rajaa ylhäältä; Defa Balancer pienentää
+                virtaa, kun talon kuormittuneimman vaiheen virta + auto ylittäisi pääsulakkeen.
+                Talon kuorma = opittu kulutusprofiili (sensor.talon_kulutusprofiili, max-vaihe, W). -#}
+            {% set arvio = states('input_number.tesla_lataus_teho_arvio') | float(9) %}
+            {% set virta = states('number.rutinoffi_latausvirta') | float(0) %}
+            {% set auto_a = [virta, 16] | min if virta >= 5 else arvio * 1000 / (3 * 230 * 0.94) %}
+            {% set sulake = states('input_number.talon_paasulake') | float(25) %}
+            {% set vara = states('input_number.tesla_balancer_vara') | float(2) %}
+            {% set prof = state_attr('sensor.talon_kulutusprofiili', 'profiili_max') or [] %}
+            {% set kayta = is_state('input_boolean.tesla_balancer_arvio', 'on') and prof | count == 96 %}
+            {% set off = now().utcoffset().total_seconds() %}
+            {% set ns = namespace(p=[]) %}
+            {% set valmis = today_at(states('input_datetime.tesla_lataus_valmis')[:5] if states('input_datetime.tesla_lataus_valmis') not in ['unknown', 'unavailable'] else '06:00') %}
+            {% set takaraja = (valmis + timedelta(days=1 if valmis.timestamp() <= nyt else 0)).timestamp() %}
+            {% for avain in ['tanaan', 'huomenna'] %}
+              {% set a = state_attr(h, avain ~ '_alku') | int(0) / 1000 %}
+              {% for v in state_attr(h, avain) or [] %}
+                {% set t = a + loop.index0 * 900 %}
+                {% if v is number and t + 900 > nyt and t + 900 <= takaraja %}
+                  {% set talo = prof[(((t + off) % 86400) // 900) | int] if kayta else none %}
+                  {% set amp = [auto_a, sulake - vara - (talo | float(0)) / 230] | min if talo is number else auto_a %}
+                  {% set kw = (amp * 3 * 230 * 0.94 / 1000) if amp >= 6 else 0 %}
+                  {% set ns.p = ns.p + [[t, v, kw | round(2)]] %}
+                {% endif %}
+              {% endfor %}
+            {% endfor %}
+            {% set teho = ns.p[0][2] if ns.p | count > 0 and ns.p[0][2] > 0 else auto_a * 3 * 230 * 0.94 / 1000 %}
+            {#- minimi: jos akku on alle minimin, ladataan heti minimiin; loput suunnitellaan sen jälkeen -#}
+            {% set kotona_kiinni = soc >= 0 and is_state('device_tracker.rutinoffi_sijainti', 'home')
+                                   and is_state('binary_sensor.rutinoffi_latauskaapeli', 'on') %}
+            {% set min_kwh = ([minimi - soc, 0] | max) / 100 * akku / 0.9 if kotona_kiinni else 0 %}
+            {% set min_loppu = nyt + min_kwh / teho * 3600 %}
+            {% set mh = namespace(su=0, n=0) %}
+            {% for q in ns.p if q[0] < min_loppu %}{% set mh.su = mh.su + q[1] %}{% set mh.n = mh.n + 1 %}{% endfor %}
+            {% set min_eur = (mh.su / mh.n * min_kwh / 100) | round(2) if mh.n > 0 and min_kwh > 0 else none %}
+            {% if min_kwh > 0 %}{% set ns.p = ns.p | selectattr(0, '>=', min_loppu - 300) | list %}{% endif %}
+            {% set soc = [soc, minimi] | max if min_kwh > 0 else soc %}
+            {#- korkein pykälä, jonka hintaehto täyttyy: normaalilataus (raja), välitaso (raja_vali) -#}
+            {% set taso = 'matka' if matka else 'normaali' %}
+            {% set kynnys = 0 if matka else states('input_number.tesla_uudelleenlataus_kynnys') | float(2) %}
+            {% set kwh = (([tavoite - soc, 0] | max) / 100 * akku / 0.9) if tavoite - soc >= kynnys else 0 %}
+            {% set w = ikkuna(ns.p, kwh) | from_json %}
+            {% set myynti_norm = (w.keski / alv_k - kiinteat) if w.keski is not none else none %}
+            {% set myynti_vali = none %}
+            {% if not matka and myynti_norm is not none and myynti_norm > raja %}
+              {% set kwh_v = (([vali - soc, 0] | max) / 100 * akku / 0.9) if vali - soc >= kynnys else 0 %}
+              {% set wv = ikkuna(ns.p, kwh_v) | from_json if kwh_v >= 0.05 else {'i': none, 'keski': none} %}
+              {% set myynti_vali = (wv.keski / alv_k - kiinteat) if wv.keski is not none else none %}
+              {% if kwh_v >= 0.05 and myynti_vali is not none and myynti_vali <= raja_vali %}
+                {% set taso = 'vali' %}{% set tavoite = vali %}{% set kwh = kwh_v %}{% set w = wv %}
+              {% endif %}
+            {% endif %}
+            {% set keski_taysi = w.keski %}
+            {% set myynti = (w.keski / alv_k - kiinteat) if w.keski is not none else none %}
+            {% if soc < 0 %}{% set tila = 'ei_tietoa' %}
+            {% elif not is_state('device_tracker.rutinoffi_sijainti', 'home') %}{% set tila = 'ei_kotona' %}
+            {% elif not is_state('binary_sensor.rutinoffi_latauskaapeli', 'on') %}{% set tila = 'ei_kytketty' %}
+            {% elif kwh < 0.05 %}{% set tila = 'ei_tarvetta' %}
+            {% elif ns.p | count == 0 %}{% set tila = 'ei_hintoja' %}
+            {% elif w.i is none %}{% set tila = 'ei_mahdu' %}
+            {% else %}{% set tila = 'suunniteltu' %}{% endif %}
+            {#- hintaraja: minimin ylittävä osa jätetään lataamatta, jos halvinkin jakso on liian kallis
+                (ei koske pitkää matkaa) -#}
+            {% if tila == 'suunniteltu' and taso == 'normaali' and myynti > raja %}
+              {% set tila = 'liian_kallis' %}{% set kwh = 0 %}{% set w = {'i': none, 'loppu': none, 'n': 0, 'keski': none, 'heti': none, 'teho': none} %}
+            {% endif %}
+            {% set jatko = tila %}
+            {% if min_kwh > 0 %}{% set tila = 'minimi_heti' %}{% endif %}
+            {% set alku = ns.p[w.i][0] if w.i is not none else (nyt if jatko == 'ei_mahdu' else none) %}
+            {% set loppu = w.loppu if w.i is not none else ((nyt + kwh / teho * 3600) if jatko == 'ei_mahdu' else none) %}
+            {{ {'tila': tila,
+                'jatko': jatko,
+                'min_kwh': min_kwh | round(1),
+                'min_loppu': min_loppu if min_kwh > 0 else none,
+                'min_eur': min_eur,
+                'alku': alku,
+                'loppu': loppu,
+                'kwh': kwh | round(1),
+                'kesto_min': (((loppu - alku) / 60) | round(0) | int) if alku is not none and loppu is not none else 0,
+                'tavoite': tavoite | int,
+                'taso': taso,
+                'myynti': myynti | round(2) if myynti is not none else none,
+                'myynti_norm': myynti_norm | round(2) if myynti_norm is not none else none,
+                'myynti_vali': myynti_vali | round(2) if myynti_vali is not none else none,
+                'matka': matka,
+                'teho': (w.teho | round(1)) if w.teho is not none else none,
+                'balancer': kayta,
+                'keskihinta': w.keski | round(2) if w.keski is not none else none,
+                'keski_taysi': keski_taysi | round(2) if keski_taysi is not none else none,
+                'hinta_eur': (w.keski * kwh / 100) | round(2) if w.keski is not none else none,
+                'heti_eur': (w.heti * kwh / 100) | round(2) if w.heti is not none else none} }}
+    sensor:
+      - name: Tesla lataussuunnitelma
+        unique_id: tesla_lataussuunnitelma
+        icon: mdi:ev-station
+        state: "{{ s.tila }}"
+        attributes:
+          alku: "{{ s.alku }}"
+          loppu: "{{ s.loppu }}"
+          kwh: "{{ s.kwh }}"
+          kesto_min: "{{ s.kesto_min }}"
+          tavoite: "{{ s.tavoite }}"
+          taso: "{{ s.taso }}"
+          myyntihinta: "{{ s.myynti }}"
+          myyntihinta_normaali: "{{ s.myynti_norm }}"
+          jatko: "{{ s.jatko }}"
+          minimi_kwh: "{{ s.min_kwh }}"
+          minimi_valmis: "{{ s.min_loppu }}"
+          pitka_matka: "{{ s.matka }}"
+          teho_kw: "{{ s.teho }}"
+          balancer_arvio: "{{ s.balancer }}"
+          keskihinta: "{{ s.keskihinta }}"
+          hinta_eur: "{{ s.hinta_eur }}"
+          heti_eur: "{{ s.heti_eur }}"
+          teksti: >
+            {% set k = {'ei_tietoa': 'Auton varaustasoa ei saada', 'ei_kotona': 'Auto ei ole kotona',
+                        'ei_kytketty': 'Kaapeli ei ole kiinni', 'ei_tarvetta': 'Akku on jo tavoitteessa',
+                        'ei_hintoja': 'Hintoja ei ole saatavilla'} %}
+            {%- if s.matka %}Pitkä matka ({{ s.tavoite }} %): {% elif s.taso == 'vali' %}Välitaso {{ s.tavoite }} % (normaalilatauksen myyntihinta {{ s.myynti_norm | string | replace('.', ',') }} c ylittää rajan {{ states('input_number.tesla_lataus_hintaraja') | int }} c): {% endif %}
+            {%- if s.tila == 'minimi_heti' %}Akku alle varmuusrajan: ladataan heti {{ states('input_number.tesla_lataus_minimi') | int }} %:iin (noin klo {{ s.min_loppu | timestamp_custom('%H.%M') }} asti{% if s.min_eur is not none %}, noin {{ '%.2f' | format(s.min_eur) | replace('.', ',') }} €{% endif %}). Sen jälkeen: {% endif %}
+            {%- set t = s.jatko %}
+            {%- if t in k %}{{ 'akku on silloin tavoitteessa' if s.tila == 'minimi_heti' and t == 'ei_tarvetta' else k[t] }}
+            {%- elif t == 'liian_kallis' %}Ei ladata{{ ' enempää' if s.tila == 'minimi_heti' else '' }}: myyntihinta {{ s.myynti_norm | string | replace('.', ',') }} c ylittää normaalilatauksen rajan {{ states('input_number.tesla_lataus_hintaraja') | int }} c{% if s.myynti_vali is not none %} ja välitason {{ s.myynti_vali | string | replace('.', ',') }} c rajan {{ states('input_number.tesla_lataus_hintaraja_vali') | int }} c{% elif states('sensor.rutinoffi_akun_varaustaso') | float(0) >= states('input_number.tesla_lataus_vali') | float(50) %}, ja akku on jo välitasossa {{ states('input_number.tesla_lataus_vali') | int }} %{% endif %}
+            {%- elif t == 'ei_mahdu' %}Lataus ei ehdi valmiiksi: aloita heti ({{ s.kwh }} kWh, noin {{ (s.kesto_min / 60) | round(1) }} h)
+            {%- else %}Halvin jakso klo {{ s.alku | timestamp_custom('%H.%M') }}–{{ s.loppu | timestamp_custom('%H.%M') }} · {{ s.kwh }} kWh{% if s.teho is not none %} · {{ s.teho | string | replace('.', ',') }} kW{% endif %} · noin {{ '%.2f' | format(s.hinta_eur) | replace('.', ',') }} € ({{ s.keskihinta | string | replace('.', ',') }} c/kWh, myynti {{ s.myynti | string | replace('.', ',') }} c)
+            {%- if s.heti_eur is not none and s.heti_eur - s.hinta_eur >= 0.05 %} · säästö {{ '%.2f' | format(s.heti_eur - s.hinta_eur) | replace('.', ',') }} € verrattuna heti aloittamiseen{% endif %}{% endif %}
+
+  # Suunnitelma ennen latausta: talteen se suunnitelma, joka oli voimassa ennen kuin lataus alkoi.
+  # Pelkkä latauksen alkuhetken suunnitelma olisi väärä vertailukohta: jos suunniteltu jakso on jo
+  # ohi, kun auto alkaa ladata, suunnitelma on ehtinyt siirtyä myöhemmäksi. Siksi kopio jäädytetään,
+  # kun suunnitellun jakson alku on mennyt. Kopio päivittyy taas, kun kaapeli kytketään tai kun
+  # jäädytetyn jakson alusta on kulunut 12 h (auto voi olla kytkettynä useita öitä).
+  - triggers:
+      - trigger: state
+        entity_id: sensor.tesla_lataussuunnitelma
+        id: suunnitelma
+      - trigger: state
+        entity_id: binary_sensor.rutinoffi_latauskaapeli
+        to: "on"
+        for: "00:01:00"
+        id: kytketty
+    sensor:
+      - name: Tesla suunnitelma ennen latausta
+        unique_id: tesla_suunnitelma_ennen_latausta
+        icon: mdi:calendar-clock
+        state: >
+          {% set vanha = this.attributes.get('tiedot') or {} %}
+          {% set a = vanha.get('alku') %}
+          {% set paivita = states('sensor.rutinoffi_laturin_teho') | float(0) < 0.5
+             and (trigger.id == 'kytketty' or not (a | is_number) or a | float > now().timestamp() or a | float < now().timestamp() - 12 * 3600) %}
+          {{ states('sensor.tesla_lataussuunnitelma') if paivita else (this.state if this.state not in ['unknown', 'unavailable'] else 'ei_tietoa') }}
+        attributes:
+          tiedot: >
+            {% set vanha = this.attributes.get('tiedot') or {} %}
+            {% set a = vanha.get('alku') %}
+            {% set paivita = states('sensor.rutinoffi_laturin_teho') | float(0) < 0.5
+               and (trigger.id == 'kytketty' or not (a | is_number) or a | float > now().timestamp() or a | float < now().timestamp() - 12 * 3600) %}
+            {% if paivita %}
+              {% set s = 'sensor.tesla_lataussuunnitelma' %}
+              {% set kwh = state_attr(s, 'kwh') | float(0) %}
+              {% set heti = state_attr(s, 'heti_eur') %}
+              {{ {'tila': states(s),
+                  'alku': state_attr(s, 'alku'),
+                  'loppu': state_attr(s, 'loppu'),
+                  'keskihinta': state_attr(s, 'keskihinta'),
+                  'heti_ckwh': ((heti | float / kwh * 100) | round(2)) if heti | is_number and kwh > 0 else none,
+                  'tallennettu': now().timestamp() | round(0)} }}
+            {% else %}{{ vanha }}{% endif %}
+
+  # Vaihe 3: talon kulutusprofiili ilman auton latausta (P1-mittari, kerran minuutissa).
+  # Näyte lasketaan muuttujissa; attribuutit päivitetään edellisistä arvoista (this), koska
+  # this ei ole käytettävissä muuttujissa. Vartin vaihtuessa edellisen vartin keskiarvo
+  # päivitetään profiiliin painolla 25 %.
+  - triggers:
+      - trigger: time_pattern
+        minutes: "*"
+        seconds: 7
+    actions:
+      - variables:
+          nayte: >
+            {% set n = now() %}
+            {% set auto_w = states('sensor.rutinoffi_laturin_teho') | float(0) * 1000
+                            if is_state('device_tracker.rutinoffi_sijainti', 'home') else 0 %}
+            {% set v = namespace(m=0, ok=true) %}
+            {% for i in [1, 2, 3] %}
+              {% set x = states('sensor.p1_meter_teho_vaiheessa_' ~ i) %}
+              {% if x | is_number %}{% set v.m = [v.m, x | float - auto_w / 3] | max %}{% else %}{% set v.ok = false %}{% endif %}
+            {% endfor %}
+            {% set tot = states('sensor.p1_meter_teho') %}
+            {{ {'slot': n.hour * 4 + n.minute // 15, 'ok': v.ok and tot | is_number,
+                'm': v.m, 't': [tot | float(0) - auto_w, 0] | max} }}
+    sensor:
+      - name: Talon kulutusprofiili
+        unique_id: talon_kulutusprofiili
+        icon: mdi:home-analytics
+        unit_of_measurement: varttia
+        state: "{{ (this.attributes.get('profiili_max') or []) | reject('none') | list | count }}"
+        attributes:
+          kerta: >
+            {% set vanha = this.attributes.get('kerta') or {} %}
+            {% set ok = nayte.ok %}
+            {% if vanha.get('slot') == nayte.slot %}
+              {{ {'slot': nayte.slot, 'n': vanha.n + (1 if ok else 0),
+                  'sm': vanha.sm + (nayte.m if ok else 0), 'st': vanha.st + (nayte.t if ok else 0)} }}
+            {% else %}
+              {{ {'slot': nayte.slot, 'n': 1 if ok else 0, 'sm': nayte.m if ok else 0, 'st': nayte.t if ok else 0} }}
+            {% endif %}
+          profiili_max: >
+            {% set vanha = this.attributes.get('kerta') or {} %}
+            {% set pm = this.attributes.get('profiili_max') or [] %}
+            {% set pm = pm if pm | count == 96 else [none] * 96 %}
+            {% if vanha.get('slot') is number and vanha.slot != nayte.slot and vanha.get('n', 0) >= 5 %}
+              {% set i = vanha.slot %}{% set ka = vanha.sm / vanha.n %}
+              {{ pm[:i] + [(ka if pm[i] is none else pm[i] * 0.75 + ka * 0.25) | round(0)] + pm[i + 1:] }}
+            {% else %}{{ pm }}{% endif %}
+          profiili: >
+            {% set vanha = this.attributes.get('kerta') or {} %}
+            {% set pt = this.attributes.get('profiili') or [] %}
+            {% set pt = pt if pt | count == 96 else [none] * 96 %}
+            {% if vanha.get('slot') is number and vanha.slot != nayte.slot and vanha.get('n', 0) >= 5 %}
+              {% set i = vanha.slot %}{% set ka = vanha.st / vanha.n %}
+              {{ pt[:i] + [(ka if pt[i] is none else pt[i] * 0.75 + ka * 0.25) | round(0)] + pt[i + 1:] }}
+            {% else %}{{ pt }}{% endif %}
+
+  # Latausloki: jokaisesta kotilatauksesta talteen suunnitelma ja toteuma (30 viimeisintä,
+  # säilyy uudelleenkäynnistyksissä). Näkyy Auto-välilehden taulukossa.
+  - triggers:
+      - trigger: event
+        event_type: tesla_latausloki_lisaa
+      - trigger: event
+        event_type: tesla_latausloki_nollaa
+    sensor:
+      - name: Tesla latausloki
+        unique_id: tesla_latausloki
+        icon: mdi:clipboard-text-clock-outline
+        unit_of_measurement: latausta
+        state: >
+          {{ 0 if trigger.event.event_type == 'tesla_latausloki_nollaa'
+             else [(this.attributes.get('loki') or []) | count + 1, 30] | min }}
+        attributes:
+          loki: >
+            {% set vanha = this.attributes.get('loki') or [] %}
+            {% if trigger.event.event_type == 'tesla_latausloki_nollaa' %}{{ [] }}
+            {% else %}{{ (vanha + [dict(trigger.event.data)])[-30:] }}{% endif %}
+
+  # Käynnissä olevan latauksen alkutiedot (säilyy uudelleenkäynnistyksissä).
+  # tila: kesken = lataus kirjattu alkaneeksi, ei vielä lokissa; ei = ei käynnissä olevaa kirjausta
+  - triggers:
+      - trigger: event
+        event_type: tesla_lataus_alkoi
+      - trigger: event
+        event_type: tesla_lataus_paattyi
+    sensor:
+      - name: Tesla lataus kesken
+        unique_id: tesla_lataus_kesken
+        icon: mdi:ev-station
+        state: "{{ 'kesken' if trigger.event.event_type == 'tesla_lataus_alkoi' else 'ei' }}"
+        attributes:
+          tiedot: "{{ dict(trigger.event.data) if trigger.event.event_type == 'tesla_lataus_alkoi' else {} }}"
+
+script:
+  # Lisää lokiin käsin lataus, joka jäi kirjaamatta (kentät kuten automaation lokirivillä)
+  tesla_latausloki_lisaa_kasin:
+    alias: Tesla latausloki - lisää lataus käsin
+    icon: mdi:clipboard-plus-outline
+    fields:
+      pvm: { description: "esim. 20.11." }
+      alku: { description: "esim. 03.13" }
+      loppu: { description: "esim. 06.34" }
+      kesto_min: { description: minuutit }
+      kwh: { description: ladattu energia }
+      soc: { description: "esim. 47–73" }
+      eur: { description: kustannus euroina }
+    sequence:
+      - event: tesla_latausloki_lisaa
+        event_data:
+          pvm: "{{ pvm }}"
+          alku: "{{ alku }}"
+          loppu: "{{ loppu }}"
+          kesto_min: "{{ kesto_min | int }}"
+          kwh: "{{ kwh | float }}"
+          teho: "{{ (kwh | float / (kesto_min | float / 60)) | round(1) if kesto_min | float > 0 else 0 }}"
+          soc: "{{ soc }}"
+          eur: "{{ eur | float }}"
+          ckwh: "{{ (eur | float / kwh | float * 100) | round(1) if kwh | float > 0 else 0 }}"
+          s_tila: kasin
+          s_jakso: ""
+          s_ckwh: ""
+          s_eur: ""
+          h_ckwh: ""
+          h_eur: ""
+
+automation:
+  - alias: Tesla latausoptimointi - oletukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.tesla_latausopt_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_lataus_tavoite }
+        data: { value: 80 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_akku_kwh }
+        data: { value: 78.1 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_lataus_teho_arvio }
+        data: { value: 9 }
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.tesla_lataus_valmis }
+        data: { time: "06:00:00" }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.tesla_latausopt_alustettu }
+
+  - alias: Tesla latausoptimointi - oletukset (minimi, hintaraja, matka)
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.tesla_latausopt_alustettu_v2
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_lataus_minimi }
+        data: { value: 25 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_lataus_hintaraja }
+        data: { value: 20 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_matka_tavoite }
+        data: { value: 97 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.tesla_latausopt_alustettu_v2 }
+
+  - alias: Tesla latausoptimointi - oletukset (Balancer)
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.tesla_latausopt_alustettu_v3
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.talon_paasulake }
+        data: { value: 25 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_balancer_vara }
+        data: { value: 2 }
+      - action: input_boolean.turn_on
+        target: { entity_id: [input_boolean.tesla_balancer_arvio, input_boolean.tesla_latausopt_alustettu_v3] }
+
+  - alias: Tesla latausoptimointi - oletukset (välitaso)
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.tesla_latausopt_alustettu_v4
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_lataus_vali }
+        data: { value: 50 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_lataus_hintaraja_vali }
+        data: { value: 30 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_lataus_hintaraja }
+        data: { value: 20 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.tesla_latausopt_alustettu_v4 }
+
+  - alias: Tesla latausoptimointi - oletukset (uudelleenlatauksen kynnys)
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.tesla_latausopt_alustettu_v5
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_uudelleenlataus_kynnys }
+        data: { value: 2 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.tesla_latausopt_alustettu_v5 }
+
+  # Latausrajojen muokkaus lukittuu automaattisesti 3 minuutin kuluttua
+  - alias: Tesla latausrajat - lukitse muokkaus
+    mode: restart
+    trigger:
+      - platform: state
+        entity_id: input_boolean.tesla_rajat_muokkaus
+        to: "on"
+        for: "00:03:00"
+      - platform: homeassistant
+        event: start
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.tesla_rajat_muokkaus }
+
+  # Pitkä matka päälle: auton oma latausraja talteen. Kun ohjaus on päällä, rajaa EI nosteta heti:
+  # ohjaus nostaa sen vasta halvimman jakson alkaessa (muuten auto voisi alkaa ladata heti).
+  # Ilman ohjausta raja nostetaan heti, jotta auto ylipäätään lataa matkan tavoitteeseen.
+  - alias: Tesla pitkä matka - päälle
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: input_boolean.tesla_pitka_matka
+        from: "off"
+        to: "on"
+    action:
+      - if:
+          - condition: template
+            value_template: "{{ states('number.rutinoffi_latausraja') | is_number }}"
+        then:
+          - action: input_number.set_value
+            target: { entity_id: input_number.tesla_latausraja_ennen }
+            data:
+              value: "{{ states('number.rutinoffi_latausraja') | float }}"
+      - condition: state
+        entity_id: input_boolean.tesla_latausohjaus
+        state: "off"
+      - action: number.set_value
+        continue_on_error: true
+        target: { entity_id: number.rutinoffi_latausraja }
+        data:
+          value: "{{ states('input_number.tesla_matka_tavoite') | float(97) }}"
+
+  # Pitkä matka pois: kun auto lähtee kotoa tai viimeistään 24 h:n päästä
+  - alias: Tesla pitkä matka - kytke pois
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: device_tracker.rutinoffi_sijainti
+        from: home
+        for: "00:05:00"
+      - platform: state
+        entity_id: input_boolean.tesla_pitka_matka
+        to: "on"
+        for: "24:00:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.tesla_pitka_matka
+        state: "on"
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.tesla_pitka_matka }
+
+  # Pitkä matka pois (myös käsin): auton latausraja takaisin entiseksi
+  - alias: Tesla pitkä matka - palauta latausraja
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: input_boolean.tesla_pitka_matka
+        from: "on"
+        to: "off"
+    action:
+      - action: number.set_value
+        continue_on_error: true
+        target: { entity_id: number.rutinoffi_latausraja }
+        data:
+          value: "{{ states('input_number.tesla_latausraja_ennen') | float(80) }}"
+
+  # Kirjaa latauksen lokiin: suunnitelma latauksen alkaessa ja toteuma sen päätyttyä.
+  # Alkutiedot tallentuvat sensor.tesla_lataus_kesken -anturiin, joka säilyy Home Assistantin
+  # uudelleenkäynnistyksissä. Päättymisen kirjaus on oma automaationsa, joten lataus kirjautuu,
+  # vaikka Home Assistant käynnistettäisiin uudelleen kesken latauksen (korjattu 20.11.2026:
+  # 20.11 aamun lataus jäi kirjaamatta uudelleenkäynnistyksen takia).
+  - alias: Tesla latausloki - lataus alkoi
+    mode: single
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.rutinoffi_laturin_teho
+        above: 1
+        for: "00:02:00"
+    condition:
+      - condition: state
+        entity_id: device_tracker.rutinoffi_sijainti
+        state: home
+      - condition: template
+        value_template: "{{ not is_state('sensor.tesla_lataus_kesken', 'kesken') }}"
+    action:
+      - variables:
+          su: "{{ state_attr('sensor.tesla_suunnitelma_ennen_latausta', 'tiedot') or {} }}"
+      - event: tesla_lataus_alkoi
+        event_data:
+          alku: "{{ now().timestamp() - 120 }}"
+          soc0: "{{ states('sensor.rutinoffi_akun_varaustaso') | float(0) }}"
+          kwh0: "{{ states('sensor.tesla_latausenergia') | float(0) }}"
+          eur0: "{{ states('sensor.tesla_latauskustannus_kertyma') | float(0) }}"
+          s_tila: "{{ su.get('tila', '') }}"
+          s_alku: "{{ su.get('alku') }}"
+          s_loppu: "{{ su.get('loppu') }}"
+          s_keski: "{{ su.get('keskihinta') }}"
+          s_heti: "{{ su.get('heti_ckwh') }}"
+
+  - alias: Tesla latausloki - lataus päättyi
+    mode: single
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.rutinoffi_laturin_teho
+        below: 0.5
+        for: "00:05:00"
+        id: loppui
+      # uudelleenkäynnistyksen jälkeen: lataus on voinut päättyä katkon aikana
+      - platform: homeassistant
+        event: start
+        id: kaynnistys
+      - platform: time_pattern
+        minutes: "/30"
+        id: tarkistus
+    condition:
+      - condition: state
+        entity_id: sensor.tesla_lataus_kesken
+        state: "kesken"
+      - condition: template
+        value_template: "{{ states('sensor.rutinoffi_laturin_teho') | float(0) < 0.5 }}"
+    action:
+      - delay: "{{ '00:02:00' if trigger.id != 'loppui' else '00:00:00' }}"
+      # varmistus viiveen jälkeen: lataus ei jatkunut
+      - condition: template
+        value_template: "{{ states('sensor.rutinoffi_laturin_teho') | float(0) < 0.5 }}"
+      - variables:
+          a: "{{ state_attr('sensor.tesla_lataus_kesken', 'tiedot') or {} }}"
+          alku: "{{ a.get('alku', now().timestamp()) | float }}"
+          loppu: "{{ now().timestamp() - (300 if trigger.id == 'loppui' else 0) }}"
+          kwh: "{{ (states('sensor.tesla_latausenergia') | float(0) - a.get('kwh0', 0) | float(0)) | round(1) }}"
+          eur: "{{ (states('sensor.tesla_latauskustannus_kertyma') | float(0) - a.get('eur0', 0) | float(0)) | round(2) }}"
+          s_alku: "{{ a.get('s_alku') }}"
+          s_loppu: "{{ a.get('s_loppu') }}"
+          s_keski: "{{ a.get('s_keski') }}"
+          s_heti: "{{ a.get('s_heti') }}"
+      - if:
+          - condition: template
+            value_template: "{{ kwh >= 1 }}"
+        then:
+          - event: tesla_latausloki_lisaa
+            event_data:
+              pvm: "{{ alku | timestamp_custom('%d.%m.') }}"
+              alku: "{{ alku | timestamp_custom('%H.%M') }}"
+              loppu: "{{ loppu | timestamp_custom('%H.%M') }}"
+              kesto_min: "{{ ((loppu - alku) / 60) | round(0) | int }}"
+              kwh: "{{ kwh }}"
+              teho: "{{ (kwh / ((loppu - alku) / 3600)) | round(1) if loppu > alku else 0 }}"
+              soc: "{{ a.get('soc0', 0) | int }}–{{ states('sensor.rutinoffi_akun_varaustaso') | int(0) }}"
+              eur: "{{ eur }}"
+              ckwh: "{{ (eur / kwh * 100) | round(1) }}"
+              s_tila: "{{ a.get('s_tila', '') }}"
+              ohjaus: "{{ is_state('input_boolean.tesla_latausohjaus', 'on') }}"
+              s_jakso: "{{ (s_alku | float | timestamp_custom('%H.%M') ~ '–' ~ s_loppu | float | timestamp_custom('%H.%M')) if s_alku | is_number and s_loppu | is_number else '' }}"
+              # vertailuhinnat samalle ladatulle energialle:
+              #   s_ = suunnitelman halvin jakso, h_ = lataus heti kaapelin kytkemisestä
+              s_ckwh: "{{ s_keski if s_keski | is_number else '' }}"
+              s_eur: "{{ (s_keski | float * kwh / 100) | round(2) if s_keski | is_number else '' }}"
+              h_ckwh: "{{ s_heti if s_heti | is_number else '' }}"
+              h_eur: "{{ (s_heti | float * kwh / 100) | round(2) if s_heti | is_number else '' }}"
+      - event: tesla_lataus_paattyi
+
+  # ======================================================================
+  # VAIHE 2: LATAUKSEN OHJAUS
+  # ======================================================================
+  - alias: Tesla latausohjaus - käynnistä ja pysäytä
+    mode: single
+    max_exceeded: silent
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.tesla_pitaisi_ladata
+      - platform: state
+        entity_id: sensor.rutinoffi_lataa
+        to: [charging, starting]
+      - platform: state
+        entity_id: input_boolean.tesla_latausohjaus
+        to: "on"
+      - platform: time_pattern
+        minutes: "/5"
+    condition:
+      - condition: state
+        entity_id: input_boolean.tesla_latausohjaus
+        state: "on"
+      - condition: state
+        entity_id: device_tracker.rutinoffi_sijainti
+        state: home
+      - condition: state
+        entity_id: binary_sensor.rutinoffi_latauskaapeli
+        state: "on"
+      - condition: template
+        value_template: "{{ states('switch.rutinoffi_charge') not in ['unavailable', 'unknown'] }}"
+    action:
+      - variables:
+          syy: "{{ states('sensor.tesla_latausohjaus_syy') }}"
+          pitaisi: "{{ is_state('binary_sensor.tesla_pitaisi_ladata', 'on') }}"
+          lataa: "{{ states('sensor.rutinoffi_lataa') in ['charging', 'starting'] or states('sensor.rutinoffi_laturin_teho') | float(0) > 0.5 }}"
+          soc: "{{ states('sensor.rutinoffi_akun_varaustaso') | float(0) }}"
+          tavoite: "{{ state_attr('sensor.tesla_lataussuunnitelma', 'tavoite') | float(80) }}"
+          raja: "{{ states('number.rutinoffi_latausraja') | float(100) }}"
+          # esilämmitys tai akun lämmitin: auto ottaa virtaa verkosta, ei pysäytetä
+          lammitys: >
+            {{ not is_state('climate.rutinoffi_ilmasto', 'off')
+               or is_state('binary_sensor.rutinoffi_esi_ilmastointi_kaytossa', 'on')
+               or is_state('binary_sensor.rutinoffi_akun_lammitin', 'on') }}
+      - choose:
+          # --- käynnistä ---
+          - conditions:
+              - condition: template
+                value_template: "{{ pitaisi and not lataa }}"
+              - condition: state
+                entity_id: input_boolean.tesla_kaynnistys_epaonnistui
+                state: "off"
+            sequence:
+              - if:
+                  - condition: template
+                    value_template: "{{ raja < tavoite }}"
+                then:
+                  - action: number.set_value
+                    continue_on_error: true
+                    target: { entity_id: number.rutinoffi_latausraja }
+                    data: { value: "{{ tavoite }}" }
+              - if:
+                  - condition: template
+                    value_template: "{{ syy == 'jakso' }}"
+                then:
+                  - action: input_boolean.turn_on
+                    target: { entity_id: input_boolean.tesla_ohjaus_lukittu }
+              # Herätä auto ja käynnistä lataus; yritetään kahdesti
+              - repeat:
+                  sequence:
+                    - action: button.press
+                      continue_on_error: true
+                      target: { entity_id: button.rutinoffi_herata }
+                    - delay: "00:00:20"
+                    - action: switch.turn_on
+                      continue_on_error: true
+                      target: { entity_id: switch.rutinoffi_charge }
+                    - wait_template: "{{ states('sensor.rutinoffi_laturin_teho') | float(0) > 0.5 or is_state('sensor.rutinoffi_lataa', 'charging') }}"
+                      timeout: "00:03:00"
+                  until:
+                    - condition: template
+                      value_template: "{{ states('sensor.rutinoffi_laturin_teho') | float(0) > 0.5 or is_state('sensor.rutinoffi_lataa', 'charging') or repeat.index >= 2 }}"
+              - if:
+                  - condition: template
+                    value_template: "{{ not (states('sensor.rutinoffi_laturin_teho') | float(0) > 0.5 or is_state('sensor.rutinoffi_lataa', 'charging')) }}"
+                then:
+                  - action: input_boolean.turn_on
+                    target: { entity_id: input_boolean.tesla_kaynnistys_epaonnistui }
+                  - action: input_boolean.turn_off
+                    target: { entity_id: input_boolean.tesla_ohjaus_lukittu }
+                  - action: notify.tomi
+                    continue_on_error: true
+                    data:
+                      title: "Tesla: lataus ei käynnistynyt"
+                      message: >
+                        Ohjaus yritti käynnistää latauksen ({{ state_attr('sensor.tesla_latausohjaus_syy', 'teksti') }}),
+                        mutta auto ei lataa (akku {{ states('sensor.rutinoffi_akun_varaustaso') }} %, tavoite {{ tavoite | int }} %).
+                        Tarkista kaapeli ja auton latausasetukset. Uutta yritystä ei tehdä ennen kuin
+                        kaapeli irrotetaan, suunnitelma vaihtuu tai lataus alkaa muuten.
+                      data:
+                        tag: tesla_latausohjaus
+                        url: "/dashboard-tabletti/auto"
+          # --- pysäytä ---
+          - conditions:
+              - condition: template
+                value_template: "{{ not pitaisi and lataa and not lammitys and syy in ['odottaa', 'liian_kallis', 'tavoite'] }}"
+              # tavoitteessa pysäytetään vain, jos auton oma raja on korkeampi (muuten auto pysähtyy itse)
+              - condition: template
+                value_template: "{{ syy != 'tavoite' or raja > tavoite }}"
+            sequence:
+              - action: switch.turn_off
+                continue_on_error: true
+                target: { entity_id: switch.rutinoffi_charge }
+              - delay: "00:02:00"
+
+  # Lukitus ja Lataa nyt pois: tavoite saavutettu, kaapeli irti tai ohjaus pois
+  - alias: Tesla latausohjaus - vapauta lukitus
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: sensor.tesla_latausohjaus_syy
+        to: [tavoite, ei_kytketty]
+      - platform: state
+        entity_id: sensor.rutinoffi_lataa
+        to: complete
+      - platform: state
+        entity_id: input_boolean.tesla_latausohjaus
+        to: "off"
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: [input_boolean.tesla_ohjaus_lukittu, input_boolean.tesla_lataa_nyt] }
+
+  # Epäonnistuneen käynnistyksen esto pois, kun tilanne muuttuu
+  - alias: Tesla latausohjaus - nollaa epäonnistunut käynnistys
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: [binary_sensor.rutinoffi_latauskaapeli, input_boolean.tesla_latausohjaus, input_boolean.tesla_lataa_nyt, input_boolean.tesla_pitka_matka]
+      - platform: state
+        entity_id: sensor.rutinoffi_lataa
+        to: [charging, starting]
+      - platform: state
+        entity_id: sensor.tesla_latausohjaus_syy
+        to: [tavoite, ei_kytketty, odottaa, liian_kallis]
+      - platform: time
+        at: "12:00:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.tesla_kaynnistys_epaonnistui
+        state: "on"
+    action:
+      - action: input_boolean.turn_off
+        target: { entity_id: input_boolean.tesla_kaynnistys_epaonnistui }
+
+  # Ohjaus pois: auto palaa omaan toimintaansa, eli lataus käynnistetään, jos akku ei ole täynnä
+  - alias: Tesla latausohjaus - ohjaus pois
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: input_boolean.tesla_latausohjaus
+        from: "on"
+        to: "off"
+    condition:
+      - condition: state
+        entity_id: device_tracker.rutinoffi_sijainti
+        state: home
+      - condition: state
+        entity_id: binary_sensor.rutinoffi_latauskaapeli
+        state: "on"
+      - condition: template
+        value_template: >
+          {{ states('sensor.rutinoffi_akun_varaustaso') | float(100) < states('number.rutinoffi_latausraja') | float(0)
+             and states('sensor.rutinoffi_lataa') not in ['charging', 'starting'] }}
+    action:
+      - action: switch.turn_on
+        continue_on_error: true
+        target: { entity_id: switch.rutinoffi_charge }
+
+  # Latausteho opitaan lokista: viiden viimeisimmän vähintään 30 min latauksen keskiteho
+  - alias: Tesla latausohjaus - opi latausteho
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: sensor.tesla_latausloki
+        attribute: loki
+    action:
+      - variables:
+          tehot: >
+            {{ (state_attr('sensor.tesla_latausloki', 'loki') or [])
+               | selectattr('kesto_min', 'ge', 30) | map(attribute='teho') | select('is_number') | list }}
+      - condition: template
+        value_template: "{{ tehot | count >= 1 }}"
+      - action: input_number.set_value
+        target: { entity_id: input_number.tesla_lataus_teho_arvio }
+        data:
+          value: >
+            {% set v = tehot[-5:] %}
+            {{ [[((v | sum / v | count) * 2) | round(0, 'floor') / 2, 2] | max, 11] | min }}

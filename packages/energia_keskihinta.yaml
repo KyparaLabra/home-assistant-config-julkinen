@@ -1,0 +1,301 @@
+# SÄHKÖN KULUTUSPAINOTETTU KESKIHINTA (vartti kerrallaan)
+# Tallenna: /config/packages/energia_keskihinta.yaml
+#
+# Laskenta: jokaisen 15 minuutin vartin lopussa (30 s vaihdon jälkeen) luetaan,
+# paljonko HomeWizardin tuontilukema kasvoi vartin aikana, ja kerrotaan se SEN
+# vartin kokonaishinnalla (pörssihinta + marginaali + siirto + vero, ALV mukana).
+# Eurot ja kWh:t summataan, ja keskihinta = eurot / kWh.
+#
+# Vertailuksi "tasainen keskihinta" = samojen varttien hintojen tavallinen keskiarvo,
+# eli hinta, jonka maksaisit, jos kulutus jakautuisi tasaisesti vuorokauden yli.
+# Kun oma keskihinta on tasaista pienempi, kulutus (esim. auton lataus yöllä)
+# osuu halvoille varteille. Säästö = (tasainen - oma) x kWh.
+#
+# Jaksot: tänään, eilen, kuluva ja edellinen laskutuskausi (myynnin kausi,
+# input_number.sahko_myynti_alkupaiva). Perusmaksut eivät ole mukana.
+
+template:
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+        seconds: 30
+    sensor:
+      - name: Sahko keskihinta tanaan
+        unique_id: sahko_keskihinta_tanaan
+        icon: mdi:scale-balance
+        unit_of_measurement: c/kWh
+        # Tila = tämän päivän kulutuspainotettu keskihinta c/kWh
+        state: >
+          {% set n = now() %}
+          {% set nolla = {'kwh': 0, 'eur': 0, 'hs': 0, 'q': 0} %}
+          {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+          {% set v = this.attributes.get('lukema') | float(none) %}
+          {% set h = this.attributes.get('hinta') | float(none) %}
+          {% set ok = u is not none and v is not none and h is not none and 0 <= u - v < 20 %}
+          {% set d = (u - v) if ok else 0 %}
+          {% set e = d * h / 100 if ok else 0 %}
+          {% set hq = h if ok else 0 %}
+          {% set q = 1 if ok else 0 %}
+          {% macro lisaa(x) -%}
+          {{ {'kwh': (x.kwh | float(0)) + d, 'eur': (x.eur | float(0)) + e,
+              'hs': (x.hs | float(0)) + hq, 'q': (x.q | int(0)) + q} | tojson }}
+          {%- endmacro %}
+          {# Päivä: vartti kuuluu vielä päättyneeseen päivään, jonka jälkeen nollataan #}
+          {% set paiva = this.attributes.get('paiva') or n.strftime('%Y-%m-%d') %}
+          {% set t = lisaa(this.attributes.get('tanaan') or nolla) | from_json %}
+          {% set uusi_paiva = n.strftime('%Y-%m-%d') != paiva %}
+          {% set eilen = t if uusi_paiva else this.attributes.get('eilen') %}
+          {% if uusi_paiva %}{% set t = nolla %}{% endif %}
+          {# Laskutuskausi (myynti) #}
+          {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+          {% set k0 = this.attributes.get('kausi') or dict(nolla, alkoi=n.strftime('%Y-%m-%d')) %}
+          {% set k = dict(lisaa(k0) | from_json, alkoi=k0.alkoi) %}
+          {% set uusi_kausi = alku > k.alkoi %}
+          {% set edellinen = dict(k, loppu=(as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d')) if uusi_kausi else this.attributes.get('edellinen_kausi') %}
+          {% if uusi_kausi %}{% set k = dict(nolla, alkoi=alku) %}{% endif %}
+          {% macro pyorista(x) -%}
+          {{ dict(x, kwh=(x.kwh | float(0)) | round(3), eur=(x.eur | float(0)) | round(4), hs=(x.hs | float(0)) | round(2)) }}
+          {%- endmacro %}
+          {{ (t.eur / t.kwh * 100) | round(2) if t.kwh > 0.05 else none }}
+        attributes:
+          tanaan: >
+            {% set n = now() %}
+            {% set nolla = {'kwh': 0, 'eur': 0, 'hs': 0, 'q': 0} %}
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('lukema') | float(none) %}
+            {% set h = this.attributes.get('hinta') | float(none) %}
+            {% set ok = u is not none and v is not none and h is not none and 0 <= u - v < 20 %}
+            {% set d = (u - v) if ok else 0 %}
+            {% set e = d * h / 100 if ok else 0 %}
+            {% set hq = h if ok else 0 %}
+            {% set q = 1 if ok else 0 %}
+            {% macro lisaa(x) -%}
+            {{ {'kwh': (x.kwh | float(0)) + d, 'eur': (x.eur | float(0)) + e,
+                'hs': (x.hs | float(0)) + hq, 'q': (x.q | int(0)) + q} | tojson }}
+            {%- endmacro %}
+            {# Päivä: vartti kuuluu vielä päättyneeseen päivään, jonka jälkeen nollataan #}
+            {% set paiva = this.attributes.get('paiva') or n.strftime('%Y-%m-%d') %}
+            {% set t = lisaa(this.attributes.get('tanaan') or nolla) | from_json %}
+            {% set uusi_paiva = n.strftime('%Y-%m-%d') != paiva %}
+            {% set eilen = t if uusi_paiva else this.attributes.get('eilen') %}
+            {% if uusi_paiva %}{% set t = nolla %}{% endif %}
+            {# Laskutuskausi (myynti) #}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set k0 = this.attributes.get('kausi') or dict(nolla, alkoi=n.strftime('%Y-%m-%d')) %}
+            {% set k = dict(lisaa(k0) | from_json, alkoi=k0.alkoi) %}
+            {% set uusi_kausi = alku > k.alkoi %}
+            {% set edellinen = dict(k, loppu=(as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d')) if uusi_kausi else this.attributes.get('edellinen_kausi') %}
+            {% if uusi_kausi %}{% set k = dict(nolla, alkoi=alku) %}{% endif %}
+            {% macro pyorista(x) -%}
+            {{ dict(x, kwh=(x.kwh | float(0)) | round(3), eur=(x.eur | float(0)) | round(4), hs=(x.hs | float(0)) | round(2)) }}
+            {%- endmacro %}
+            {{ pyorista(t) }}
+          eilen: >
+            {% set n = now() %}
+            {% set nolla = {'kwh': 0, 'eur': 0, 'hs': 0, 'q': 0} %}
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('lukema') | float(none) %}
+            {% set h = this.attributes.get('hinta') | float(none) %}
+            {% set ok = u is not none and v is not none and h is not none and 0 <= u - v < 20 %}
+            {% set d = (u - v) if ok else 0 %}
+            {% set e = d * h / 100 if ok else 0 %}
+            {% set hq = h if ok else 0 %}
+            {% set q = 1 if ok else 0 %}
+            {% macro lisaa(x) -%}
+            {{ {'kwh': (x.kwh | float(0)) + d, 'eur': (x.eur | float(0)) + e,
+                'hs': (x.hs | float(0)) + hq, 'q': (x.q | int(0)) + q} | tojson }}
+            {%- endmacro %}
+            {# Päivä: vartti kuuluu vielä päättyneeseen päivään, jonka jälkeen nollataan #}
+            {% set paiva = this.attributes.get('paiva') or n.strftime('%Y-%m-%d') %}
+            {% set t = lisaa(this.attributes.get('tanaan') or nolla) | from_json %}
+            {% set uusi_paiva = n.strftime('%Y-%m-%d') != paiva %}
+            {% set eilen = t if uusi_paiva else this.attributes.get('eilen') %}
+            {% if uusi_paiva %}{% set t = nolla %}{% endif %}
+            {# Laskutuskausi (myynti) #}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set k0 = this.attributes.get('kausi') or dict(nolla, alkoi=n.strftime('%Y-%m-%d')) %}
+            {% set k = dict(lisaa(k0) | from_json, alkoi=k0.alkoi) %}
+            {% set uusi_kausi = alku > k.alkoi %}
+            {% set edellinen = dict(k, loppu=(as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d')) if uusi_kausi else this.attributes.get('edellinen_kausi') %}
+            {% if uusi_kausi %}{% set k = dict(nolla, alkoi=alku) %}{% endif %}
+            {% macro pyorista(x) -%}
+            {{ dict(x, kwh=(x.kwh | float(0)) | round(3), eur=(x.eur | float(0)) | round(4), hs=(x.hs | float(0)) | round(2)) }}
+            {%- endmacro %}
+            {{ pyorista(eilen) if eilen else none }}
+          kausi: >
+            {% set n = now() %}
+            {% set nolla = {'kwh': 0, 'eur': 0, 'hs': 0, 'q': 0} %}
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('lukema') | float(none) %}
+            {% set h = this.attributes.get('hinta') | float(none) %}
+            {% set ok = u is not none and v is not none and h is not none and 0 <= u - v < 20 %}
+            {% set d = (u - v) if ok else 0 %}
+            {% set e = d * h / 100 if ok else 0 %}
+            {% set hq = h if ok else 0 %}
+            {% set q = 1 if ok else 0 %}
+            {% macro lisaa(x) -%}
+            {{ {'kwh': (x.kwh | float(0)) + d, 'eur': (x.eur | float(0)) + e,
+                'hs': (x.hs | float(0)) + hq, 'q': (x.q | int(0)) + q} | tojson }}
+            {%- endmacro %}
+            {# Päivä: vartti kuuluu vielä päättyneeseen päivään, jonka jälkeen nollataan #}
+            {% set paiva = this.attributes.get('paiva') or n.strftime('%Y-%m-%d') %}
+            {% set t = lisaa(this.attributes.get('tanaan') or nolla) | from_json %}
+            {% set uusi_paiva = n.strftime('%Y-%m-%d') != paiva %}
+            {% set eilen = t if uusi_paiva else this.attributes.get('eilen') %}
+            {% if uusi_paiva %}{% set t = nolla %}{% endif %}
+            {# Laskutuskausi (myynti) #}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set k0 = this.attributes.get('kausi') or dict(nolla, alkoi=n.strftime('%Y-%m-%d')) %}
+            {% set k = dict(lisaa(k0) | from_json, alkoi=k0.alkoi) %}
+            {% set uusi_kausi = alku > k.alkoi %}
+            {% set edellinen = dict(k, loppu=(as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d')) if uusi_kausi else this.attributes.get('edellinen_kausi') %}
+            {% if uusi_kausi %}{% set k = dict(nolla, alkoi=alku) %}{% endif %}
+            {% macro pyorista(x) -%}
+            {{ dict(x, kwh=(x.kwh | float(0)) | round(3), eur=(x.eur | float(0)) | round(4), hs=(x.hs | float(0)) | round(2)) }}
+            {%- endmacro %}
+            {{ pyorista(k) }}
+          edellinen_kausi: >
+            {% set n = now() %}
+            {% set nolla = {'kwh': 0, 'eur': 0, 'hs': 0, 'q': 0} %}
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('lukema') | float(none) %}
+            {% set h = this.attributes.get('hinta') | float(none) %}
+            {% set ok = u is not none and v is not none and h is not none and 0 <= u - v < 20 %}
+            {% set d = (u - v) if ok else 0 %}
+            {% set e = d * h / 100 if ok else 0 %}
+            {% set hq = h if ok else 0 %}
+            {% set q = 1 if ok else 0 %}
+            {% macro lisaa(x) -%}
+            {{ {'kwh': (x.kwh | float(0)) + d, 'eur': (x.eur | float(0)) + e,
+                'hs': (x.hs | float(0)) + hq, 'q': (x.q | int(0)) + q} | tojson }}
+            {%- endmacro %}
+            {# Päivä: vartti kuuluu vielä päättyneeseen päivään, jonka jälkeen nollataan #}
+            {% set paiva = this.attributes.get('paiva') or n.strftime('%Y-%m-%d') %}
+            {% set t = lisaa(this.attributes.get('tanaan') or nolla) | from_json %}
+            {% set uusi_paiva = n.strftime('%Y-%m-%d') != paiva %}
+            {% set eilen = t if uusi_paiva else this.attributes.get('eilen') %}
+            {% if uusi_paiva %}{% set t = nolla %}{% endif %}
+            {# Laskutuskausi (myynti) #}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set k0 = this.attributes.get('kausi') or dict(nolla, alkoi=n.strftime('%Y-%m-%d')) %}
+            {% set k = dict(lisaa(k0) | from_json, alkoi=k0.alkoi) %}
+            {% set uusi_kausi = alku > k.alkoi %}
+            {% set edellinen = dict(k, loppu=(as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d')) if uusi_kausi else this.attributes.get('edellinen_kausi') %}
+            {% if uusi_kausi %}{% set k = dict(nolla, alkoi=alku) %}{% endif %}
+            {% macro pyorista(x) -%}
+            {{ dict(x, kwh=(x.kwh | float(0)) | round(3), eur=(x.eur | float(0)) | round(4), hs=(x.hs | float(0)) | round(2)) }}
+            {%- endmacro %}
+            {{ pyorista(edellinen) if edellinen else none }}
+          paiva: >
+            {% set n = now() %}
+            {% set nolla = {'kwh': 0, 'eur': 0, 'hs': 0, 'q': 0} %}
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('lukema') | float(none) %}
+            {% set h = this.attributes.get('hinta') | float(none) %}
+            {% set ok = u is not none and v is not none and h is not none and 0 <= u - v < 20 %}
+            {% set d = (u - v) if ok else 0 %}
+            {% set e = d * h / 100 if ok else 0 %}
+            {% set hq = h if ok else 0 %}
+            {% set q = 1 if ok else 0 %}
+            {% macro lisaa(x) -%}
+            {{ {'kwh': (x.kwh | float(0)) + d, 'eur': (x.eur | float(0)) + e,
+                'hs': (x.hs | float(0)) + hq, 'q': (x.q | int(0)) + q} | tojson }}
+            {%- endmacro %}
+            {# Päivä: vartti kuuluu vielä päättyneeseen päivään, jonka jälkeen nollataan #}
+            {% set paiva = this.attributes.get('paiva') or n.strftime('%Y-%m-%d') %}
+            {% set t = lisaa(this.attributes.get('tanaan') or nolla) | from_json %}
+            {% set uusi_paiva = n.strftime('%Y-%m-%d') != paiva %}
+            {% set eilen = t if uusi_paiva else this.attributes.get('eilen') %}
+            {% if uusi_paiva %}{% set t = nolla %}{% endif %}
+            {# Laskutuskausi (myynti) #}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set k0 = this.attributes.get('kausi') or dict(nolla, alkoi=n.strftime('%Y-%m-%d')) %}
+            {% set k = dict(lisaa(k0) | from_json, alkoi=k0.alkoi) %}
+            {% set uusi_kausi = alku > k.alkoi %}
+            {% set edellinen = dict(k, loppu=(as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d')) if uusi_kausi else this.attributes.get('edellinen_kausi') %}
+            {% if uusi_kausi %}{% set k = dict(nolla, alkoi=alku) %}{% endif %}
+            {% macro pyorista(x) -%}
+            {{ dict(x, kwh=(x.kwh | float(0)) | round(3), eur=(x.eur | float(0)) | round(4), hs=(x.hs | float(0)) | round(2)) }}
+            {%- endmacro %}
+            {{ n.strftime('%Y-%m-%d') }}
+          # Lukema ja alkaneen vartin hinta seuraavaa laskentaa varten
+          lukema: >
+            {% set n = now() %}
+            {% set nolla = {'kwh': 0, 'eur': 0, 'hs': 0, 'q': 0} %}
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('lukema') | float(none) %}
+            {% set h = this.attributes.get('hinta') | float(none) %}
+            {% set ok = u is not none and v is not none and h is not none and 0 <= u - v < 20 %}
+            {% set d = (u - v) if ok else 0 %}
+            {% set e = d * h / 100 if ok else 0 %}
+            {% set hq = h if ok else 0 %}
+            {% set q = 1 if ok else 0 %}
+            {% macro lisaa(x) -%}
+            {{ {'kwh': (x.kwh | float(0)) + d, 'eur': (x.eur | float(0)) + e,
+                'hs': (x.hs | float(0)) + hq, 'q': (x.q | int(0)) + q} | tojson }}
+            {%- endmacro %}
+            {# Päivä: vartti kuuluu vielä päättyneeseen päivään, jonka jälkeen nollataan #}
+            {% set paiva = this.attributes.get('paiva') or n.strftime('%Y-%m-%d') %}
+            {% set t = lisaa(this.attributes.get('tanaan') or nolla) | from_json %}
+            {% set uusi_paiva = n.strftime('%Y-%m-%d') != paiva %}
+            {% set eilen = t if uusi_paiva else this.attributes.get('eilen') %}
+            {% if uusi_paiva %}{% set t = nolla %}{% endif %}
+            {# Laskutuskausi (myynti) #}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set k0 = this.attributes.get('kausi') or dict(nolla, alkoi=n.strftime('%Y-%m-%d')) %}
+            {% set k = dict(lisaa(k0) | from_json, alkoi=k0.alkoi) %}
+            {% set uusi_kausi = alku > k.alkoi %}
+            {% set edellinen = dict(k, loppu=(as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d')) if uusi_kausi else this.attributes.get('edellinen_kausi') %}
+            {% if uusi_kausi %}{% set k = dict(nolla, alkoi=alku) %}{% endif %}
+            {% macro pyorista(x) -%}
+            {{ dict(x, kwh=(x.kwh | float(0)) | round(3), eur=(x.eur | float(0)) | round(4), hs=(x.hs | float(0)) | round(2)) }}
+            {%- endmacro %}
+            {{ u if u is not none else v }}
+          hinta: >
+            {% set n = now() %}
+            {% set nolla = {'kwh': 0, 'eur': 0, 'hs': 0, 'q': 0} %}
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('lukema') | float(none) %}
+            {% set h = this.attributes.get('hinta') | float(none) %}
+            {% set ok = u is not none and v is not none and h is not none and 0 <= u - v < 20 %}
+            {% set d = (u - v) if ok else 0 %}
+            {% set e = d * h / 100 if ok else 0 %}
+            {% set hq = h if ok else 0 %}
+            {% set q = 1 if ok else 0 %}
+            {% macro lisaa(x) -%}
+            {{ {'kwh': (x.kwh | float(0)) + d, 'eur': (x.eur | float(0)) + e,
+                'hs': (x.hs | float(0)) + hq, 'q': (x.q | int(0)) + q} | tojson }}
+            {%- endmacro %}
+            {# Päivä: vartti kuuluu vielä päättyneeseen päivään, jonka jälkeen nollataan #}
+            {% set paiva = this.attributes.get('paiva') or n.strftime('%Y-%m-%d') %}
+            {% set t = lisaa(this.attributes.get('tanaan') or nolla) | from_json %}
+            {% set uusi_paiva = n.strftime('%Y-%m-%d') != paiva %}
+            {% set eilen = t if uusi_paiva else this.attributes.get('eilen') %}
+            {% if uusi_paiva %}{% set t = nolla %}{% endif %}
+            {# Laskutuskausi (myynti) #}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set k0 = this.attributes.get('kausi') or dict(nolla, alkoi=n.strftime('%Y-%m-%d')) %}
+            {% set k = dict(lisaa(k0) | from_json, alkoi=k0.alkoi) %}
+            {% set uusi_kausi = alku > k.alkoi %}
+            {% set edellinen = dict(k, loppu=(as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d')) if uusi_kausi else this.attributes.get('edellinen_kausi') %}
+            {% if uusi_kausi %}{% set k = dict(nolla, alkoi=alku) %}{% endif %}
+            {% macro pyorista(x) -%}
+            {{ dict(x, kwh=(x.kwh | float(0)) | round(3), eur=(x.eur | float(0)) | round(4), hs=(x.hs | float(0)) | round(2)) }}
+            {%- endmacro %}
+            {{ states('sensor.sahkon_kokonaishinta') | float(none) }}

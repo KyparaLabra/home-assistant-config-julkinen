@@ -1,0 +1,88 @@
+# TALON SÄHKÖNKULUTUS JA PÄIVÄN SÄHKÖKUSTANNUS (HomeWizard P1)
+# Tallenna: /config/packages/energia_kulutus.yaml
+#
+# Laskenta: minuutin välein HomeWizardin kulutuslukeman (kWh, kumulatiivinen) kasvu
+# kerrotaan sen hetken kokonaishinnalla (sensor.sahkon_kokonaishinta,
+# c/kWh = pörssihinta + marginaali + siirto + sähkövero, ALV mukana). Summa nollautuu keskiyöllä.
+# Kuukausimaksut (perusmaksut) eivät ole mukana.
+#
+# Kulutuslukema: HomeWizard P1:n kumulatiivinen tuonti (kWh).
+
+template:
+  - triggers:
+      # Minuutin välein (ei jokaisesta HomeWizardin päivityksestä), nollaus keskiyöllä
+      - trigger: time_pattern
+        minutes: "/1"
+        id: lukema
+      - trigger: time
+        at: "00:00:00"
+        id: nollaus
+    sensor:
+      # Kasvu lasketaan viimeisimmästä KELVOLLISESTA lukemasta (attribuutti viimeisin),
+      # joten mittarin hetkellinen katkos ei hukkaa kulutusta.
+      - name: Sahko tanaan kwh
+        unique_id: sahko_tanaan_kwh
+        icon: mdi:lightning-bolt
+        unit_of_measurement: kWh
+        device_class: energy
+        state_class: total
+        state: >
+          {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+          {% set v = this.attributes.get('viimeisin') | float(none) %}
+          {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+          {{ (0 if trigger.id == 'nollaus' else (this.state | float(0)) + d) | round(3) }}
+        attributes:
+          viimeisin: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {{ u if u is not none else this.attributes.get('viimeisin') }}
+      - name: Sahko tanaan eur
+        unique_id: sahko_tanaan_eur
+        icon: mdi:cash
+        unit_of_measurement: EUR
+        device_class: monetary
+        state_class: total
+        state: >
+          {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+          {% set v = this.attributes.get('viimeisin') | float(none) %}
+          {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+          {% set hinta = states('sensor.sahkon_kokonaishinta') | float(0) / 100 %}
+          {{ (0 if trigger.id == 'nollaus' else (this.state | float(0)) + d * hinta) | round(4) }}
+        attributes:
+          viimeisin: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {{ u if u is not none else this.attributes.get('viimeisin') }}
+
+  # Mitä sähkö maksaa juuri nyt tunnissa: P1-mittarin teho × kokonaishinta (sis. siirto, vero, ALV).
+  # Päivittyy aina, kun P1-mittari lähettää uuden tehon (HomeWizard noin 5 s välein).
+  # Ei historiaan (recorder.yaml), ettei tietokanta kasva turhaan.
+  - sensor:
+      - name: Sahko hinta nyt tunnissa
+        unique_id: sahko_hinta_nyt_tunnissa
+        icon: mdi:cash-clock
+        unit_of_measurement: EUR/h
+        availability: "{{ states('sensor.p1_meter_teho') | is_number and states('sensor.sahkon_kokonaishinta') | is_number }}"
+        state: >
+          {{ (states('sensor.p1_meter_teho') | float / 1000 * states('sensor.sahkon_kokonaishinta') | float / 100) | round(3) }}
+
+  # Eilisen kulutus ja hinta aamutiedotetta varten (heratys.yaml): talteen juuri ennen nollausta
+  - triggers:
+      - trigger: time
+        at: "23:59:50"
+    sensor:
+      - name: Sahko eilen kwh
+        unique_id: sahko_eilen_kwh
+        icon: mdi:lightning-bolt-outline
+        unit_of_measurement: kWh
+        state: "{{ states('sensor.sahko_tanaan_kwh') | float(0) | round(1) }}"
+        attributes:
+          eur: "{{ states('sensor.sahko_tanaan_eur') | float(0) | round(2) }}"
+          pvm: "{{ now().strftime('%Y-%m-%d') }}"
+
+  - sensor:
+      - name: Sahko tanaan keskihinta
+        unique_id: sahko_tanaan_keskihinta
+        icon: mdi:scale-balance
+        unit_of_measurement: c/kWh
+        availability: "{{ states('sensor.sahko_tanaan_kwh') | float(0) > 0.05 }}"
+        state: >
+          {{ (states('sensor.sahko_tanaan_eur') | float(0) / states('sensor.sahko_tanaan_kwh') | float(1) * 100) | round(1) }}

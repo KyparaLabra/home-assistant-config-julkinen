@@ -1,0 +1,562 @@
+# KORJATTU 2026-11-04:
+#  - Poistettu "initial:"-rivit. initial palautti arvot joka uudelleenkäynnistyksessä,
+#    joten opitut lämmitysajat (auto_lamm_a...d) ja UI:ssa tehdyt muutokset katosivat.
+#  - Automaattinen lopetus: muuttuja "loppu" on tekstiä, joten se muunnetaan
+#    as_datetime-suodattimella ennen vähennyslaskua (muuten viive kaatui virheeseen
+#    eikä ilmastointia sammutettu).
+# KORJATTU 2026-11-05:
+#  - "Tesla lämmitysajan oppiminen" ei enää sammuta ilmastointia tavoitelämmössä.
+#    Ilmastointi pysyy päällä valmisaika + jatkoaika (esim. 7:00 + 15 min = 7:15).
+#  - Jos ilmastointi sammuu kesken pitoajan, se käynnistetään uudelleen (max 3x).
+# KORJATTU 2026-11-10:
+#  - Lämmitysaika vaihtui hyppäyksellä, kun ulkolämpö ylitti 0 / -10 / -20 °C rajan
+#    (esim. -0,5 °C -> 0...-10 °C:n opittu aika). Jos ulkolämpö heilui rajalla aamulla,
+#    hetkellisesti pidempi arvio laukaisi lämmityksen liian aikaisin.
+#    Nyt aika lasketaan liukuvasti opittujen arvojen välistä (+5, -5, -15 ja -25 °C).
+#  - Ulkolämpö: sensor.ulkolampotila, ja jos se ei ole käytettävissä, NIBEn ulkoanturi.
+#  - Uusi anturi sensor.auton_esilammitys_alkaa: seuraavan esilämmityksen alkamisaika
+#    (näkyy tabletin Auto-välilehdellä).
+input_number:
+  auto_lamm_a:   # yli 0 °C
+    name: Lämmitysaika yli 0°C
+    min: 1
+    max: 40
+    step: 0.5
+    unit_of_measurement: min
+  auto_lamm_b:   # 0...-10
+    name: Lämmitysaika 0...-10°C
+    min: 1
+    max: 40
+    step: 0.5
+    unit_of_measurement: min
+  auto_lamm_c:   # -10...-20
+    name: Lämmitysaika -10...-20°C
+    min: 1
+    max: 40
+    step: 0.5
+    unit_of_measurement: min
+  auto_lamm_d:   # alle -20
+    name: Lämmitysaika alle -20°C
+    min: 1
+    max: 40
+    step: 0.5
+    unit_of_measurement: min
+  auto_lamm_tavoite:
+    name: Tavoite sisälämpötila
+    min: 15
+    max: 24
+    step: 1
+    unit_of_measurement: °C
+  auto_lamm_alku_sisa:
+    name: Sisälämpö lämmityksen alussa
+    min: -40
+    max: 40
+    step: 0.1
+  auto_lamm_alku_ulko:
+    name: Ulkolämpö lämmityksen alussa
+    min: -50
+    max: 50
+    step: 0.1
+  auto_muistutus_raja:
+    name: Muistutuksen lämpötilaraja
+    min: -10
+    max: 15
+    step: 1
+    unit_of_measurement: °C
+  auto_lamm_jatko:
+    name: Lämmitys päättyy min määräajan jälkeen
+    min: 0
+    max: 60
+    step: 5
+    unit_of_measurement: min
+
+input_datetime:
+  auto_lamm_alku:
+    name: Lämmityksen aloitushetki
+    has_date: true
+    has_time: true
+  auto_valmis_ma:
+    name: Auto valmis maanantaina
+    has_date: false
+    has_time: true
+  auto_valmis_ti:
+    name: Auto valmis tiistaina
+    has_date: false
+    has_time: true
+  auto_valmis_ke:
+    name: Auto valmis keskiviikkona
+    has_date: false
+    has_time: true
+  auto_valmis_to:
+    name: Auto valmis torstaina
+    has_date: false
+    has_time: true
+  auto_valmis_pe:
+    name: Auto valmis perjantaina
+    has_date: false
+    has_time: true
+  auto_valmis_la:
+    name: Auto valmis lauantaina
+    has_date: false
+    has_time: true
+  auto_valmis_su:
+    name: Auto valmis sunnuntaina
+    has_date: false
+    has_time: true
+  auto_muistutus_aika:
+    name: Auton lämmitysmuistutus klo
+    has_date: false
+    has_time: true
+
+input_boolean:
+  tesla_lamm_muistutus:
+    name: Teslan lämmitysmuistutus aktiivinen (tabletti)
+    icon: mdi:bell-ring
+  auto_lampo_ma:
+    name: Esilämmitys maanantaina
+  auto_lampo_ti:
+    name: Esilämmitys tiistaina
+  auto_lampo_ke:
+    name: Esilämmitys keskiviikkona
+  auto_lampo_to:
+    name: Esilämmitys torstaina
+  auto_lampo_pe:
+    name: Esilämmitys perjantaina
+  auto_lampo_la:
+    name: Esilämmitys lauantaina
+  auto_lampo_su:
+    name: Esilämmitys sunnuntaina
+
+input_text:
+  tesla_lamm_muistutus_teksti:
+    name: Teslan lämmitysmuistutuksen teksti
+    max: 255
+
+template:
+  - sensor:
+      # Ulkolämpö esilämmitystä varten (ensisijainen anturi, varalla NIBEn ulkoanturi)
+      - name: "Auton esilämmitys ulkolämpö"
+        unique_id: auton_esilammitys_ulkolampo
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state: >
+          {% set a = states('sensor.ulkolampotila') %}
+          {% set b = states('sensor.f470_r_3x400v_outdoor_temperature') %}
+          {{ (a if a | is_number else b) | float(0) | round(1) }}
+      # Lämmitysaika (min): opitut ajat ovat kiintopisteitä +5, -5, -15 ja -25 °C:ssa,
+      # ja välissä aika lasketaan suoraan viivaa pitkin (ei hyppäyksiä rajoilla).
+      # +1 min varmuusvara. (KORJATTU 2026-11-19: ennen +3 min. Opittu aika mitataan
+      # käynnistyskomennosta, joten se sisältää jo auton herätyksen ja käynnistymisen.)
+      - name: "Auton lämmitysaika"
+        unique_id: auton_lammitysaika
+        unit_of_measurement: "min"
+        state: >
+          {% set t = states('sensor.auton_esilammitys_ulkolampo') | float(0) %}
+          {% set p = [[5, states('input_number.auto_lamm_a') | float(15)],
+                      [-5, states('input_number.auto_lamm_b') | float(15)],
+                      [-15, states('input_number.auto_lamm_c') | float(20)],
+                      [-25, states('input_number.auto_lamm_d') | float(25)]] %}
+          {% set ns = namespace(v=p[0][1]) %}
+          {% if t <= -25 %}{% set ns.v = p[3][1] %}
+          {% elif t < 5 %}
+            {% for i in range(3) %}
+              {% if p[i + 1][0] <= t <= p[i][0] %}
+                {% set ns.v = p[i + 1][1] + (p[i][1] - p[i + 1][1]) * (t - p[i + 1][0]) / 10 %}
+              {% endif %}
+            {% endfor %}
+          {% endif %}
+          {{ (ns.v + 1) | round(0) | int }}
+      # Seuraavan esilämmityksen arvioitu alkamishetki (tänään tai seuraavina päivinä)
+      - name: "Auton esilämmitys alkaa"
+        unique_id: auton_esilammitys_alkaa
+        device_class: timestamp
+        state: >
+          {% set kesto = states('sensor.auton_lammitysaika') | int(15) %}
+          {% set ns = namespace(t=none) %}
+          {% for d in range(8) %}
+            {% set pv = now() + timedelta(days=d) %}
+            {% set p = ['ma','ti','ke','to','pe','la','su'][pv.weekday()] %}
+            {% set valmis = states('input_datetime.auto_valmis_' ~ p) %}
+            {% if ns.t is none and is_state('input_boolean.auto_lampo_' ~ p, 'on') and valmis not in ['unknown', 'unavailable'] %}
+              {% set kohde = today_at(valmis) + timedelta(days=d) %}
+              {% if kohde > now() %}{% set ns.t = kohde - timedelta(minutes=kesto) %}{% endif %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.t.isoformat() if ns.t else none }}
+        availability: >
+          {{ ['ma','ti','ke','to','pe','la','su'] | map('regex_replace', '^', 'input_boolean.auto_lampo_') | select('is_state', 'on') | list | count > 0 }}
+        attributes:
+          valmis: >
+            {% set ns = namespace(t=none) %}
+            {% for d in range(8) %}
+              {% set pv = now() + timedelta(days=d) %}
+              {% set p = ['ma','ti','ke','to','pe','la','su'][pv.weekday()] %}
+              {% set valmis = states('input_datetime.auto_valmis_' ~ p) %}
+              {% if ns.t is none and is_state('input_boolean.auto_lampo_' ~ p, 'on') and valmis not in ['unknown', 'unavailable'] %}
+                {% set kohde = today_at(valmis) + timedelta(days=d) %}
+                {% if kohde > now() %}{% set ns.t = kohde %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.t.isoformat() if ns.t else none }}
+
+automation:
+  - alias: Tesla esilämmitys
+    mode: single
+    trigger:
+      - platform: template
+        value_template: >
+          {% set p = ['ma','ti','ke','to','pe','la','su'][now().weekday()] %}
+          {% set valmis = states('input_datetime.auto_valmis_' ~ p) %}
+          {% if is_state('input_boolean.auto_lampo_' ~ p, 'on') and valmis not in ['unknown','unavailable'] %}
+            {% set kohde = today_at(valmis) %}
+            {% set kesto = states('sensor.auton_lammitysaika') | int(15) %}
+            {{ kohde - timedelta(minutes=kesto) <= now() < kohde }}
+          {% else %}
+            false
+          {% endif %}
+    condition:
+      - condition: template
+        value_template: >
+          {{ states('sensor.rutinoffi_sisalampotila') | float(0)
+             < states('input_number.auto_lamm_tavoite') | float(19) }}
+      - condition: numeric_state
+        entity_id: sensor.rutinoffi_akun_varaustaso
+        above: 20
+      - condition: template
+        value_template: >
+          {{ states('sensor.rutinoffi_vaihteen_tila') | lower in ['p', 'unknown', 'unavailable', 'none', ''] }}
+    action:
+      - service: input_number.set_value
+        target: { entity_id: input_number.auto_lamm_alku_sisa }
+        data: { value: "{{ states('sensor.rutinoffi_sisalampotila') | float(0) }}" }
+      - service: input_number.set_value
+        target: { entity_id: input_number.auto_lamm_alku_ulko }
+        data: { value: "{{ states('sensor.auton_esilammitys_ulkolampo') | float(0) }}" }
+      - service: input_datetime.set_datetime
+        target: { entity_id: input_datetime.auto_lamm_alku }
+        data: { datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}" }
+      # Herätetään auto ensin (Tessien Herätä-painike button.rutinoffi_herata)
+      - service: button.press
+        continue_on_error: true
+        target: { entity_id: button.rutinoffi_herata }
+      - delay: "00:00:20"
+      - service: climate.set_temperature
+        target: { entity_id: climate.rutinoffi_ilmasto }
+        data: { temperature: 21 }
+      # Käynnistetään ilmastointi ja varmistetaan, että se oikeasti käynnistyi.
+      # Yritetään enintään 3 kertaa, kunnes tila on heat_cool.
+      - repeat:
+          sequence:
+            - service: climate.turn_on
+              continue_on_error: true
+              target: { entity_id: climate.rutinoffi_ilmasto }
+            - wait_template: "{{ is_state('climate.rutinoffi_ilmasto', 'heat_cool') }}"
+              timeout: "00:01:30"
+              continue_on_timeout: true
+          until:
+            - condition: template
+              value_template: >
+                {{ is_state('climate.rutinoffi_ilmasto', 'heat_cool') or repeat.index >= 3 }}
+      - choose:
+          - conditions:
+              - condition: state
+                entity_id: climate.rutinoffi_ilmasto
+                state: "heat_cool"
+            sequence:
+              - service: notify.tomi
+                data:
+                  title: "Tesla esilämmitys"
+                  message: >
+                    Esilämmitys käynnistyi. Auton sisälämpö on
+                    {{ states('sensor.rutinoffi_sisalampotila') | float(0) | round(1) }} °C,
+                    ulkona {{ states('sensor.auton_esilammitys_ulkolampo') | float(0) | round(1) }} °C.
+                    Arvioitu lämmitysaika {{ states('sensor.auton_lammitysaika') }} min
+                    (käynnistyi klo {{ now().strftime('%H.%M') }}).
+        default:
+          - service: notify.tomi
+            data:
+              title: "Tesla esilämmitys EI käynnistynyt"
+              message: >
+                Ilmastointi ei siirtynyt tilaan heat_cool kolmella yrityksellä
+                (tila nyt: {{ states('climate.rutinoffi_ilmasto') }}).
+                Tarkista auto ja Tessie.
+          - stop: "Esilämmitys ei käynnistynyt"
+            error: false
+      # Automaattinen lopetus: määräaika + jatkoaika (oletus 15 min)
+      - variables:
+          paiva: "{{ ['ma','ti','ke','to','pe','la','su'][now().weekday()] }}"
+          loppu: >
+            {{ today_at(states('input_datetime.auto_valmis_' ~ paiva))
+               + timedelta(minutes=states('input_number.auto_lamm_jatko') | int(15)) }}
+      # Pidetään lämpimänä loppuhetkeen asti. Jos ilmastointi sammuu kesken
+      # (auto itse, Tessie tms.) ja auto on parkissa kotona, se käynnistetään
+      # uudelleen, enintään 3 kertaa.
+      # Vain todellinen sammuminen lasketaan: tilan pitää olla "off" (ei unavailable/unknown),
+      # eikä se saa palata itsestään heat_cooliin 2 minuutin sisällä. Tessie raportoi
+      # käynnistyksen jälkeen joskus hetkeksi vanhan tilan, mikä aiheutti turhia
+      # uudelleenkäynnistyksiä heti esilämmityksen alussa.
+      - repeat:
+          sequence:
+            - wait_template: "{{ is_state('climate.rutinoffi_ilmasto', 'off') }}"
+              timeout:
+                seconds: "{{ [ ((loppu | as_datetime) - now()).total_seconds(), 1 ] | max | int }}"
+              continue_on_timeout: true
+            - variables:
+                sammui: "{{ wait.completed }}"
+            # palasiko itsestään 2 minuutissa (odotetaan vain, jos sammui)
+            - wait_template: "{{ is_state('climate.rutinoffi_ilmasto', 'heat_cool') }}"
+              timeout:
+                seconds: "{{ 120 if sammui else 0 }}"
+              continue_on_timeout: true
+            - variables:
+                palasi: "{{ sammui and wait.completed }}"
+            - if:
+                - condition: template
+                  value_template: >
+                    {{ sammui and not palasi
+                       and now() < (loppu | as_datetime) - timedelta(minutes=2)
+                       and repeat.index <= 3
+                       and states('sensor.rutinoffi_vaihteen_tila') | lower in ['p', 'park', 'parked', 'unknown', 'unavailable', 'none', '']
+                       and is_state('device_tracker.rutinoffi_sijainti', 'home') }}
+              then:
+                - service: button.press
+                  continue_on_error: true
+                  target: { entity_id: button.rutinoffi_herata }
+                - delay: "00:00:15"
+                - service: climate.turn_on
+                  continue_on_error: true
+                  target: { entity_id: climate.rutinoffi_ilmasto }
+                - wait_template: "{{ is_state('climate.rutinoffi_ilmasto', 'heat_cool') }}"
+                  timeout: "00:01:30"
+                  continue_on_timeout: true
+                - service: notify.tomi
+                  data:
+                    title: "Tesla esilämmitys"
+                    message: >
+                      Ilmastointi sammui ennen klo {{ (loppu | as_datetime).strftime('%H:%M') }},
+                      käynnistetty uudelleen ({{ repeat.index }}/3).
+                      Tila nyt: {{ states('climate.rutinoffi_ilmasto') }}.
+          until:
+            - condition: template
+              value_template: >
+                {{ now() >= (loppu | as_datetime) - timedelta(minutes=2)
+                   or repeat.index > 3 }}
+      # Sammutetaan vain, jos auto on varmasti parkissa (P) ja kotona. Tuntematon tila
+      # ei riitä, jotta ilmastointia ei sammuteta kesken ajon.
+      - condition: template
+        value_template: >
+          {{ states('sensor.rutinoffi_vaihteen_tila') | lower in ['p', 'park', 'parked'] }}
+      - condition: state
+        entity_id: device_tracker.rutinoffi_sijainti
+        state: "home"
+      - service: climate.turn_off
+        target: { entity_id: climate.rutinoffi_ilmasto }
+        data: {}
+
+  - alias: Tesla lämmitysajan oppiminen
+    mode: single
+    trigger:
+      - platform: template
+        value_template: >
+          {{ states('sensor.rutinoffi_sisalampotila') | float(0)
+             >= states('input_number.auto_lamm_tavoite') | float(19) }}
+    condition:
+      - condition: state
+        entity_id: climate.rutinoffi_ilmasto
+        state: "heat_cool"        # tarkista oma "päällä"-tila
+      # Ei opita, jos auto on ajossa tai poissa kotoa. KORJATTU 2026-11-17: Tessie antaa
+      # parkissa olevalle autolle usein tyhjän/tuntemattoman vaihdetiedon, ja vaatimus
+      # "p/park/parked" esti oppimisen kokonaan. Nyt hylätään vain ajovaihteet (D, R, N).
+      - condition: template
+        value_template: >
+          {{ states('sensor.rutinoffi_vaihteen_tila') | lower not in ['d', 'r', 'n', 'drive', 'reverse', 'neutral'] }}
+      - condition: state
+        entity_id: device_tracker.rutinoffi_sijainti
+        state: "home"
+      - condition: template      # oppiminen vain, jos aloitus oli automaation
+        value_template: >
+          {% set alku = states('input_datetime.auto_lamm_alku') | as_datetime | as_local %}
+          {{ 0.5 < (now() - alku).total_seconds() / 60 < 90 }}
+      - condition: template      # auto oli aidosti kylmä alussa
+        value_template: >
+          {{ states('input_number.auto_lamm_alku_sisa') | float(20)
+             < states('input_number.auto_lamm_tavoite') | float(19) - 5 }}
+    action:
+      # KORJATTU 2026-11-17: lämmitysajan arvio lasketaan liukuvasti kiintopisteiden
+      # (+5, -5, -15, -25 °C) välistä, joten oppiminen päivittää nyt molempia lähimpiä
+      # pisteitä painotettuna (ennen vain yhtä lokeroa, joka ei vastannut arviota).
+      # KORJATTU 2026-11-19: pisteitä päivitetään niin, että arvio juuri tällä ulkolämmöllä
+      # siirtyy 60 % virheestä (ennen painotus jakoi korjauksen, ja arvio liikkui vain
+      # n. 25-30 % virheestä per aamu: 12 min arvio vs. 5 min toteuma korjautui hitaasti).
+      - variables:
+          kesto: >
+            {% set alku = states('input_datetime.auto_lamm_alku') | as_datetime | as_local %}
+            {{ ((now() - alku).total_seconds() / 60) | round(1) }}
+          t: "{{ states('input_number.auto_lamm_alku_ulko') | float(0) }}"
+          painot: >
+            {% set e = ['input_number.auto_lamm_a', 'input_number.auto_lamm_b',
+                        'input_number.auto_lamm_c', 'input_number.auto_lamm_d'] %}
+            {% set x = [5, -5, -15, -25] %}
+            {% if t >= 5 %}{{ [[e[0], 1]] }}
+            {% elif t <= -25 %}{{ [[e[3], 1]] }}
+            {% else %}
+              {% set ns = namespace(r=[]) %}
+              {% for i in range(3) %}
+                {% if x[i + 1] <= t <= x[i] and ns.r | count == 0 %}
+                  {% set w = (t - x[i + 1]) / 10 %}
+                  {% set ns.r = [[e[i], w], [e[i + 1], 1 - w]] %}
+                {% endif %}
+              {% endfor %}
+              {{ ns.r }}
+            {% endif %}
+          arvio: >
+            {% set ns = namespace(v=0) %}
+            {% for p in painot %}{% set ns.v = ns.v + p[1] * states(p[0]) | float(15) %}{% endfor %}
+            {{ ns.v | round(1) }}
+          virhe: "{{ kesto | float - arvio | float }}"
+      - repeat:
+          for_each: "{{ painot }}"
+          sequence:
+            - service: input_number.set_value
+              target:
+                entity_id: "{{ repeat.item[0] }}"
+              data:
+                value: >
+                  {% set ns = namespace(s=0) %}{% for p in painot %}{% set ns.s = ns.s + p[1] * p[1] %}{% endfor %}
+                  {{ ([[ states(repeat.item[0]) | float(15) + 0.6 * virhe | float * repeat.item[1] / ns.s, 1 ] | max, 40] | min) | round(1) }}
+      - service: notify.tomi
+        continue_on_error: true
+        data:
+          title: "Tesla esilämmitys"
+          message: >
+            Auto lämpeni {{ states('input_number.auto_lamm_tavoite') | int }} asteeseen
+            {{ kesto }} minuutissa (arvio oli {{ arvio }} min, ulkona {{ t | round(1) }} °C).
+            Lämmitysaika päivitetty: samalla ulkolämmöllä seuraavalla kerralla noin
+            {{ ([arvio | float + 0.6 * virhe | float, 1] | max + 1) | round(0) | int }} min (sis. 1 min varmuusvaran).
+      # KORJATTU: tässä oli climate.turn_off, joka sammutti lämmityksen heti kun
+      # tavoitelämpö saavutettiin (eli ennen valmisaikaa). Nyt tämä vain oppii;
+      # "Tesla esilämmitys" sammuttaa ilmastoinnin valmisaika + jatkoaika -hetkellä.
+
+  # Iltamuistutus: puhelimeen ilmoitus (napilla voi ottaa esilämmityksen käyttöön),
+  # tabletille huomiorivi + nappi ja puhuttu muistutus (vain jos esilämmitys EI ole päällä).
+  - alias: Tesla lämmitysmuistutus illalla
+    mode: single
+    trigger:
+      - platform: time
+        at: input_datetime.auto_muistutus_aika
+    action:
+      - service: weather.get_forecasts
+        target:
+          entity_id: weather.koti
+        data:
+          type: hourly
+        response_variable: ennuste
+      - variables:
+          huomenna: "{{ ['ma','ti','ke','to','pe','la','su'][(now() + timedelta(days=1)).weekday()] }}"
+          paalla: "{{ is_state('input_boolean.auto_lampo_' ~ huomenna, 'on') }}"
+          aika: "{{ states('input_datetime.auto_valmis_' ~ huomenna)[:5] }}"
+          aamu_min: >
+            {% set pv = (now() + timedelta(days=1)).date() %}
+            {% set ns = namespace(m=99) %}
+            {% for f in ennuste['weather.koti'].forecast %}
+              {% set d = f.datetime | as_datetime | as_local %}
+              {% if d.date() == pv and 5 <= d.hour <= 9 %}
+                {% set ns.m = [ns.m, f.temperature | float(99)] | min %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.m }}
+          lampo: >
+            {% if aamu_min | float(99) < 99 %}{{ aamu_min }}
+            {% else %}{{ states('sensor.auton_esilammitys_ulkolampo') | float(99) }}{% endif %}
+          asteet: "{{ lampo | float(0) | round(0) | int }}"
+      - condition: template
+        value_template: "{{ lampo | float(99) < states('input_number.auto_muistutus_raja') | float(5) }}"
+      - service: notify.tomi
+        data:
+          title: "Tarkista auton lämmitys"
+          message: >
+            Aamulla ennustetaan noin {{ asteet }} °C.
+            {% if paalla %}
+              Esilämmitys on ajastettu huomiselle, auto valmis klo {{ aika }}.
+            {% else %}
+              Esilämmitys ei ole päällä huomiselle.
+            {% endif %}
+          data:
+            url: "/dashboard-tabletti/auto"
+            actions: >
+              {{ [] if paalla else [{'action': 'TESLA_ESILAMMITYS_HUOMENNA', 'title': 'Ota esilämmitys käyttöön'}] }}
+      # Tabletti: vain kun esilämmitys puuttuu (vaatii toimenpiteen)
+      - condition: template
+        value_template: "{{ not paalla }}"
+      - service: input_text.set_value
+        target: { entity_id: input_text.tesla_lamm_muistutus_teksti }
+        data:
+          value: "Huomenna aamulla noin {{ asteet }} °C, eikä auton esilämmitystä ole ajastettu"
+      - service: input_boolean.turn_on
+        target: { entity_id: input_boolean.tesla_lamm_muistutus }
+      # Puhuttu muistutus tabletilta, jos joku on kotona (Fully Kiosk -integraatio)
+      - if:
+          - condition: template
+            value_template: "{{ states('zone.home') | int(0) > 0 }}"
+        then:
+          - delay: "00:00:05"            # näyttö ehtii herätä (tabletin näyttöautomaatio)
+          - action: script.tabletti_puhu
+            continue_on_error: true
+            data:
+              viesti: >
+                Muistutus. Huomenna aamulla on noin {{ asteet | abs }} astetta {{ 'pakkasta' if asteet < 0 else 'lämmintä' }},
+                eikä auton esilämmitystä ole ajastettu.
+
+  # Puhelimen ilmoituksen nappi "Ota esilämmitys käyttöön"
+  - alias: Tesla esilämmitys käyttöön ilmoituksesta
+    mode: single
+    trigger:
+      - platform: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: TESLA_ESILAMMITYS_HUOMENNA
+    action:
+      - action: script.tesla_esilammitys_huomenna
+      - service: notify.tomi
+        data:
+          title: "Tesla esilämmitys"
+          message: >
+            {% set p = ['ma','ti','ke','to','pe','la','su'][(now() + timedelta(days=1 if now().hour >= 12 else 0)).weekday()] %}
+            Esilämmitys otettu käyttöön, auto valmis klo {{ states('input_datetime.auto_valmis_' ~ p)[:5] }}.
+
+  # Muistutus poistuu tabletilta, kun esilämmitys otetaan käyttöön tai klo 10 seuraavana päivänä
+  - alias: Tesla lämmitysmuistutus kuitattu
+    mode: single
+    trigger:
+      - platform: state
+        entity_id:
+          - input_boolean.auto_lampo_ma
+          - input_boolean.auto_lampo_ti
+          - input_boolean.auto_lampo_ke
+          - input_boolean.auto_lampo_to
+          - input_boolean.auto_lampo_pe
+          - input_boolean.auto_lampo_la
+          - input_boolean.auto_lampo_su
+        to: "on"
+      - platform: time
+        at: "10:00:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.tesla_lamm_muistutus
+        state: "on"
+    action:
+      - service: input_boolean.turn_off
+        target: { entity_id: input_boolean.tesla_lamm_muistutus }
+
+script:
+  # Ottaa esilämmityksen käyttöön seuraavalle aamulle (iltapäivällä/illalla = huominen,
+  # aamuyöllä = tämä päivä). Käytetään tabletin napista ja puhelimen ilmoituksesta.
+  tesla_esilammitys_huomenna:
+    alias: Tesla esilämmitys käyttöön seuraavalle aamulle
+    icon: mdi:car-seat-heater
+    sequence:
+      - variables:
+          p: "{{ ['ma','ti','ke','to','pe','la','su'][(now() + timedelta(days=1 if now().hour >= 12 else 0)).weekday()] }}"
+      - service: input_boolean.turn_on
+        target:
+          entity_id: "input_boolean.auto_lampo_{{ p }}"

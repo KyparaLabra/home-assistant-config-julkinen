@@ -1,0 +1,187 @@
+# LAITTEIDEN YHTEYS: mihin laitteisiin Home Assistant ei saa yhteyttä
+# Tallenna: /config/packages/laitteiden_yhteys.yaml
+#
+# Toiminta:
+#   * sensor.laitteet_ilman_yhteytta
+#       tila = montako laitetta on ilman yhteyttä (laite, jonka jokin entiteetti on "unavailable")
+#       attribuutti laitteet = laitteiden nimet aakkosjärjestyksessä
+#       attribuutti rivit    = "integraatio: laite", integraation mukaan järjestettynä
+#     Päivittyy 5 minuutin välein. Mukana vain oikeat laitteet (ei Home Assistantin omia
+#     apusensoreita). Laitteet, jotka ovat välillä tarkoituksella pois verkosta (esim. TV-boksi
+#     sammuksissa), voi jättää pois: tablettinäkymä -> Turva -> Laitteiden yhteys -> Ohitettavat.
+#   * Tärkeät laitteet (ryhmä group.tarkeat_laitteet alla): jos jokin on ollut ilman yhteyttä
+#     30 minuuttia, Tomin puhelimeen tulee ilmoitus ja tabletin Huomiot-korttiin merkintä.
+#     Kun yhteys palaa, ilmoitus poistuu puhelimesta itsestään.
+#   * Ilmoituksen voi kytkeä pois samasta ikkunasta.
+
+group:
+  # Lisää tai poista rivejä tarpeen mukaan. Nimi ilmoituksessa tulee laitteen nimestä.
+  tarkeat_laitteet:
+    name: Tärkeät laitteet
+    entities:
+      - sensor.p1_meter_energian_tuonti                     # HomeWizard P1 (sähkönkulutus)
+      - sensor.f470_r_3x400v_outdoor_temperature            # NIBE F470
+      - climate.olohuone                                    # ilmalämpöpumppu
+      - sensor.ruuvitag_29ef_lampotila                      # jääkaapin RuuviTag
+      - sensor.keittio_ikea_lampomittari_lampotila          # keittiön lämpömittari (IKEA)
+      - binary_sensor.keittio_keittion_ovikytkin_ovi        # keittiön ovi
+      - binary_sensor.kodinhoitohuone_kodinhoitohuoneen_oven_kytkin_ovi
+      - binary_sensor.keittio_jaakaapin_ovi_ovi
+      - binary_sensor.keittio_pakastimen_ovi_ovi
+      - light.hue_ambiance_luster_1                         # Hue-silta
+      - select.reo_scene_mode                               # Reolink-kamera
+      - sensor.nord_pool_fi_current_price                   # sähkön hinta
+      - sensor.kayttajan_tomi_tab_s9_fe_akku                # eteisen tabletti (Fully Kiosk): puhe ja hälytykset
+      # Varasto (varasto_lammitys.yaml). Tunnukset ovat oletuksia, kunnes laitteet on asennettu;
+      # ennen asennusta ne eivät hälytä (laitetta ei ole, joten se ei voi vaihtua tilaan unavailable).
+      - switch.varasto_patteri                              # varaston patterin Shelly
+      - sensor.varasto_lampomittari_patteri_lampotila       # varaston mittari, patterin pää
+      - sensor.varasto_lampomittari_pera_lampotila          # varaston mittari, perä
+
+input_boolean:
+  laitteet_ilmoitus:
+    name: Ilmoita, jos tärkeä laite on ilman yhteyttä
+    icon: mdi:bell-alert-outline
+  laitteet_alustettu:
+    name: Laitteiden yhteys -oletukset asetettu
+
+input_text:
+  # Pilkulla erotettu lista laitteiden nimistä, joita ei lasketa (esim. "TV-boksi, Tulostin")
+  laitteet_ohita:
+    name: Ohitettavat laitteet
+    max: 255
+    icon: mdi:eye-off-outline
+
+template:
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/5"
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: input_text.laitteet_ohita
+    sensor:
+      - name: Laitteet ilman yhteyttä
+        unique_id: laitteet_ilman_yhteytta
+        icon: mdi:lan-disconnect
+        unit_of_measurement: kpl
+        state: >
+          {% set ohita = states('input_text.laitteet_ohita').split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+          {% set ns = namespace(l=[]) %}
+          {% for s in states if s.state == 'unavailable' %}
+            {% set d = device_attr(s.entity_id, 'name_by_user') or device_attr(s.entity_id, 'name') %}
+            {% if d and d | lower not in ohita and d not in ns.l %}{% set ns.l = ns.l + [d] %}{% endif %}
+          {% endfor %}
+          {{ ns.l | count }}
+        attributes:
+          laitteet: >
+            {% set ohita = states('input_text.laitteet_ohita').split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+            {% set ns = namespace(l=[]) %}
+            {% for s in states if s.state == 'unavailable' %}
+              {% set d = device_attr(s.entity_id, 'name_by_user') or device_attr(s.entity_id, 'name') %}
+              {% if d and d | lower not in ohita and d not in ns.l %}{% set ns.l = ns.l + [d] %}{% endif %}
+            {% endfor %}
+            {{ ns.l | sort }}
+          # "integraatio: laite" -rivit, integraation mukaan järjestettynä
+          rivit: >
+            {% set ohita = states('input_text.laitteet_ohita').split(',') | map('trim') | map('lower') | reject('eq', '') | list %}
+            {% set ns = namespace(l=[]) %}
+            {% for s in states if s.state == 'unavailable' %}
+              {% set d = device_attr(s.entity_id, 'name_by_user') or device_attr(s.entity_id, 'name') %}
+              {% if d and d | lower not in ohita %}
+                {% set ce = config_entry_id(s.entity_id) %}
+                {% set i = (config_entry_attr(ce, 'title') or config_entry_attr(ce, 'domain')) if ce else 'tuntematon' %}
+                {% set r = i ~ ': ' ~ d %}
+                {% if r not in ns.l %}{% set ns.l = ns.l + [r] %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.l | sort }}
+
+  - binary_sensor:
+      # Päällä, kun jokin tärkeä laite on ollut ilman yhteyttä 30 min
+      - name: Tärkeä laite ilman yhteyttä
+        unique_id: tarkea_laite_ilman_yhteytta
+        icon: mdi:lan-disconnect
+        delay_on: "00:30:00"
+        state: >
+          {{ expand('group.tarkeat_laitteet') | selectattr('state', 'eq', 'unavailable') | list | count > 0 }}
+        attributes:
+          laitteet: >
+            {% set ns = namespace(l=[]) %}
+            {% for s in expand('group.tarkeat_laitteet') if s.state == 'unavailable' %}
+              {% set d = device_attr(s.entity_id, 'name_by_user') or device_attr(s.entity_id, 'name') or s.name %}
+              {% if d not in ns.l %}{% set ns.l = ns.l + [d] %}{% endif %}
+            {% endfor %}
+            {{ ns.l }}
+
+automation:
+  - alias: Laitteiden yhteys - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.laitteet_alustettu
+        state: "off"
+    action:
+      - action: input_boolean.turn_on
+        target: { entity_id: [input_boolean.laitteet_ilmoitus, input_boolean.laitteet_alustettu] }
+
+  # 29.11.2026: ilmoitus jokaisesta tärkeästä laitteesta erikseen. Ennen ilmoitus tuli vain, kun
+  # binary_sensor vaihtui pois -> päälle, joten jos yksi laite (esim. pakastimen ovi) oli jo
+  # valmiiksi poissa, toisen laitteen katkos (P1-mittari 28.–29.11. yöllä) ei ilmoittanut.
+  # Lista = group.tarkeat_laitteet (päivitä molemmat, jos lisäät laitteen).
+  - alias: Laitteiden yhteys - tärkeä laite ilman yhteyttä
+    mode: queued
+    trigger:
+      - platform: state
+        entity_id:
+          - sensor.p1_meter_energian_tuonti
+          - sensor.f470_r_3x400v_outdoor_temperature
+          - climate.olohuone
+          - sensor.ruuvitag_29ef_lampotila
+          - sensor.keittio_ikea_lampomittari_lampotila
+          - binary_sensor.keittio_keittion_ovikytkin_ovi
+          - binary_sensor.kodinhoitohuone_kodinhoitohuoneen_oven_kytkin_ovi
+          - binary_sensor.keittio_jaakaapin_ovi_ovi
+          - binary_sensor.keittio_pakastimen_ovi_ovi
+          - light.hue_ambiance_luster_1
+          - select.reo_scene_mode
+          - sensor.nord_pool_fi_current_price
+          - sensor.kayttajan_tomi_tab_s9_fe_akku
+          - switch.varasto_patteri
+          - sensor.varasto_lampomittari_patteri_lampotila
+          - sensor.varasto_lampomittari_pera_lampotila
+        to: unavailable
+        for: "00:30:00"
+    condition:
+      - condition: state
+        entity_id: input_boolean.laitteet_ilmoitus
+        state: "on"
+    action:
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: "Laite ilman yhteyttä"
+          message: >
+            {% set e = trigger.entity_id %}
+            {% set uusi = device_attr(e, 'name_by_user') or device_attr(e, 'name') or state_attr(e, 'friendly_name') %}
+            {% set kaikki = state_attr('binary_sensor.tarkea_laite_ilman_yhteytta', 'laitteet') or [] %}
+            {% set muut = kaikki | reject('eq', uusi) | list %}
+            {{ uusi }} ei ole vastannut 30 minuuttiin.{% if muut %} Yhä ilman yhteyttä myös: {{ muut | join(', ') }}.{% endif %}
+          data:
+            tag: laite_ilman_yhteytta
+            url: "/dashboard-tabletti/turva#laitteet"
+
+  - alias: Laitteiden yhteys - yhteys palasi
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.tarkea_laite_ilman_yhteytta
+        from: "on"
+        to: "off"
+    action:
+      - action: notify.tomi
+        continue_on_error: true
+        data: { message: clear_notification, data: { tag: laite_ilman_yhteytta } }

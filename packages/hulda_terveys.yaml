@@ -1,0 +1,162 @@
+# HULDAN TERVEYS JA RUOKA (Portugalinpodengo pieni karkeakarvainen, syntynyt 9.9.2026)
+# Tallenna: /config/packages/hulda_terveys.yaml
+#
+# Tabletin Hulda-välilehti (painonseuranta: packages/hulda_paino.yaml):
+#   * Seuraavat rokotus, madotus ja eläinlääkärikäynti päivämäärinä. Koti-sivun huomioissa
+#     näkyy muistutus edellisenä päivänä, samana päivänä ja jos päivä on mennyt ohi.
+#   * "Tehty"-napit kirjaavat tapahtuman lokiin valitulle päivälle (oletus tänään).
+#     Madotuksen jälkeen seuraava madotus ehdotetaan valitun välin päähän (oletus 4 vk);
+#     seuraavan rokotuksen ja eläinlääkärin päivän asetat itse.
+#   * Ruokamäärä: energiantarve painosta ja iästä (RER = 70 × kg^0,75; alle 4 kk × 3,
+#     4–12 kk × 2, aikuinen × 1,6) ja ruoan energiasisällöstä (kcal / 100 g, pakkauksesta).
+#   * Aikuispainon karkea arvio ja vertailukäyrät 4 ja 6 kg (rotumääritelmä: pieni 4–6 kg).
+#
+#   sensor.hulda_terveys   tila = viimeisin tapahtuma, attribuutti loki [{pvm, tyyppi, lisatieto}]
+#
+# "Ei asetettu" -päivä tallennetaan muodossa 2000-01-01 (input_datetime ei voi olla tyhjä).
+
+input_datetime:
+  hulda_seuraava_rokotus:
+    name: Seuraava rokotus
+    has_date: true
+    has_time: false
+  hulda_seuraava_madotus:
+    name: Seuraava madotus
+    has_date: true
+    has_time: false
+  hulda_seuraava_ell:
+    name: Seuraava eläinlääkärikäynti
+    has_date: true
+    has_time: false
+  hulda_tapahtuma_paiva:
+    name: Tapahtuman päivä
+    has_date: true
+    has_time: false
+
+input_number:
+  hulda_madotus_vali:
+    name: Madotusväli
+    min: 1
+    max: 26
+    step: 1
+    unit_of_measurement: vk
+    mode: box
+    icon: mdi:calendar-refresh
+  hulda_ruoka_kcal:
+    name: Ruoan energia (pakkauksesta)
+    min: 200
+    max: 600
+    step: 1
+    unit_of_measurement: kcal/100 g
+    mode: box
+    icon: mdi:food-drumstick
+
+input_text:
+  hulda_tapahtuma_lisatieto:
+    name: Lisätieto (esim. rokote tai valmiste)
+    max: 100
+
+input_boolean:
+  hulda_terveys_alustettu:
+    name: Huldan terveysasetukset alustettu
+
+template:
+  - triggers:
+      - trigger: event
+        event_type: hulda_terveys
+        id: kirjaa
+    actions:
+      - variables:
+          loki: >
+            {% set vanha = state_attr('sensor.hulda_terveys', 'loki') or [] %}
+            {% if trigger.id == 'kirjaa' %}
+              {% set uusi = {'pvm': trigger.event.data.pvm | string, 'tyyppi': trigger.event.data.tyyppi,
+                             'lisatieto': trigger.event.data.get('lisatieto', '') | string} %}
+              {{ (([uusi] + vanha) | sort(attribute='pvm', reverse=true) | list)[:60] }}
+            {% else %}{{ vanha }}{% endif %}
+    sensor:
+      - name: Hulda terveys
+        unique_id: hulda_terveys
+        icon: mdi:medical-bag
+        state: "{{ (loki[0].tyyppi ~ ' ' ~ loki[0].pvm) if loki else 'ei kirjauksia' }}"
+        attributes:
+          loki: "{{ loki }}"
+
+script:
+  hulda_tehty:
+    alias: Hulda - kirjaa tehdyksi
+    icon: mdi:check-circle-outline
+    mode: queued
+    fields:
+      tyyppi:
+        description: rokotus, madotus tai elainlaakari
+        example: madotus
+    sequence:
+      - variables:
+          pvm: "{{ states('input_datetime.hulda_tapahtuma_paiva') }}"
+          nimi: "{{ {'rokotus': 'Rokotus', 'madotus': 'Madotus', 'elainlaakari': 'Eläinlääkäri'}[tyyppi] }}"
+      - event: hulda_terveys
+        event_data:
+          pvm: "{{ pvm }}"
+          tyyppi: "{{ nimi }}"
+          lisatieto: "{{ states('input_text.hulda_tapahtuma_lisatieto') }}"
+      - choose:
+          - conditions: "{{ tyyppi == 'madotus' }}"
+            sequence:
+              - action: input_datetime.set_datetime
+                target: { entity_id: input_datetime.hulda_seuraava_madotus }
+                data:
+                  date: >
+                    {{ ((pvm | as_datetime) + timedelta(weeks=states('input_number.hulda_madotus_vali') | int(4))).date() }}
+          - conditions: "{{ tyyppi == 'rokotus' }}"
+            sequence:
+              - action: input_datetime.set_datetime
+                target: { entity_id: input_datetime.hulda_seuraava_rokotus }
+                data: { date: "2000-01-01" }
+          - conditions: "{{ tyyppi == 'elainlaakari' }}"
+            sequence:
+              - action: input_datetime.set_datetime
+                target: { entity_id: input_datetime.hulda_seuraava_ell }
+                data: { date: "2000-01-01" }
+      - action: input_text.set_value
+        target: { entity_id: input_text.hulda_tapahtuma_lisatieto }
+        data: { value: "" }
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.hulda_tapahtuma_paiva }
+        data: { date: "{{ now().date() }}" }
+
+automation:
+  - alias: Hulda - terveysasetusten oletukset
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+    actions:
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.hulda_tapahtuma_paiva }
+        data: { date: "{{ now().date() }}" }
+      - condition: state
+        entity_id: input_boolean.hulda_terveys_alustettu
+        state: "off"
+      - action: input_number.set_value
+        target: { entity_id: input_number.hulda_madotus_vali }
+        data: { value: 4 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.hulda_ruoka_kcal }
+        data: { value: 380 }
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: [input_datetime.hulda_seuraava_rokotus, input_datetime.hulda_seuraava_madotus, input_datetime.hulda_seuraava_ell]
+        data: { date: "2000-01-01" }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.hulda_terveys_alustettu }
+
+  - alias: Hulda - tapahtuman päivä tähän päivään
+    mode: single
+    triggers:
+      - trigger: time
+        at: "00:00:05"
+    actions:
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.hulda_tapahtuma_paiva }
+        data: { date: "{{ now().date() }}" }

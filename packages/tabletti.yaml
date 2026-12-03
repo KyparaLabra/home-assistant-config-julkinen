@@ -1,0 +1,496 @@
+# TABLETTINÄKYMÄN APUSENSORIT JA -SKRIPTIT
+# Tallenna: /config/packages/tabletti.yaml
+# Dashboard itse on tiedostossa /config/dashboards/tabletti.yaml.
+#
+# Sisältää:
+#   binary_sensor.tabletti_aamu        aamunäkymä klo 5.30-9.30, muuten iltanäkymä
+#   sensor.tabletti_huomiot            huomioitavat asiat (ovet, kylmälaitteet, Tesla), "ok" jos ei mitään
+#   sensor.tabletti_sahkon_hinnat      tämän ja huomisen varttihinnat (c/kWh, sis. siirto, vero, ALV)
+#   sensor.tabletti_tesla/_ovet/_valot/_sahko/_lampo/_sauna  korttien tilatekstit
+#       (tila = otsikko, attribuutit toissijainen, vari, ikoni)
+#   script.tabletti_tesla_lammita      "Lämmitä auto nyt" -nappi (sammuu itse 30 min kuluttua)
+#   script.tabletti_tesla_sammuta      "Sammuta auton lämmitys" -nappi
+
+template:
+  - binary_sensor:
+      - name: Tabletti aamu
+        unique_id: tabletti_aamu
+        icon: mdi:weather-sunset-up
+        state: "{{ today_at('05:30') <= now() < today_at('09:30') }}"
+
+  # ---------- Tilatekstit korteille (tila = otsikko, attribuutit = lisärivi, väri, ikoni) ----------
+  - sensor:
+      - name: Tabletti tesla
+        unique_id: tabletti_tesla
+        state: >
+          {% set akku = states('sensor.rutinoffi_akun_varaustaso') %}
+          {{ ('Tesla ' ~ (akku | float | round(0) | int) ~ ' %') if akku | is_number else 'Tesla nukkuu' }}
+        attributes:
+          toissijainen: >
+            {% set akku = states('sensor.rutinoffi_akun_varaustaso') %}
+            {% set sisa = states('sensor.rutinoffi_sisalampotila') %}
+            {% set p = ['ma','ti','ke','to','pe','la','su'] %}
+            {% set paivat = ['maanantaina','tiistaina','keskiviikkona','torstaina','perjantaina','lauantaina','sunnuntaina'] %}
+            {% set ns = namespace(txt='') %}
+            {% for i in range(8) %}
+              {% if ns.txt == '' %}
+                {% set d = now() + timedelta(days=i) %}
+                {% set k = p[d.weekday()] %}
+                {% set aika = states('input_datetime.auto_valmis_' ~ k) %}
+                {% if is_state('input_boolean.auto_lampo_' ~ k, 'on') and aika not in ['unknown', 'unavailable'] %}
+                  {% set hetki = today_at(aika) + timedelta(days=i) %}
+                  {% if hetki > now() %}
+                    {% set ns.txt = (['tänään', 'huomenna'][i] if i < 2 else paivat[d.weekday()]) ~ ' klo ' ~ hetki.strftime('%H.%M') %}
+                  {% endif %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+            {% set lataus = 'Laturissa' if is_state('binary_sensor.rutinoffi_latauskaapeli', 'on') else ('Ei laturissa' if akku | is_number else '') %}
+            {% if is_state('climate.rutinoffi_ilmasto', 'heat_cool') %}
+              {% set lampo = 'Lämpenee nyt' ~ ((', sisällä ' ~ (sisa | float | round(0) | int) ~ ' °C') if sisa | is_number else '') %}
+            {% elif ns.txt %}
+              {% set lampo = 'Lämmin ' ~ ns.txt %}
+            {% else %}
+              {% set lampo = 'Esilämmitystä ei ajastettu' %}
+            {% endif %}
+            {{ [lataus, lampo] | select | join(' · ') }}
+          vari: >
+            {% if is_state('climate.rutinoffi_ilmasto', 'heat_cool') %}orange
+            {% elif is_state('device_tracker.rutinoffi_sijainti', 'home') and now().hour >= 18
+                    and not is_state('binary_sensor.rutinoffi_latauskaapeli', 'on') %}amber
+            {% else %}blue{% endif %}
+          ikoni: >
+            {{ 'mdi:car-seat-heater' if is_state('climate.rutinoffi_ilmasto', 'heat_cool') else 'mdi:car-electric' }}
+
+      - name: Tabletti ovet
+        unique_id: tabletti_ovet
+        state: >
+          {% set ovet = {
+            'binary_sensor.keittio_keittion_ovikytkin_ovi': 'keittiön ovi',
+            'binary_sensor.kodinhoitohuone_kodinhoitohuoneen_oven_kytkin_ovi': 'kodinhoitohuoneen ovi',
+            'binary_sensor.keittio_jaakaapin_ovi_ovi': 'jääkaappi',
+            'binary_sensor.keittio_pakastimen_ovi_ovi': 'pakastin'} %}
+          {% set ns = namespace(l=[]) %}
+          {% for e, nimi in ovet.items() if is_state(e, 'on') %}{% set ns.l = ns.l + [nimi] %}{% endfor %}
+          {{ ('Auki: ' ~ ns.l | join(', ')) if ns.l else 'Kaikki ovet kiinni' }}
+        attributes:
+          toissijainen: >
+            {% set valv = {'home': 'Valvonta: kotitila', 'away': 'Valvonta päällä', 'disarm': 'Valvonta pois'} %}
+            {{ valv.get(states('select.reo_scene_mode'), 'Valvonta: ' ~ states('select.reo_scene_mode')) }}
+          vari: "{{ 'green' if ['binary_sensor.keittio_keittion_ovikytkin_ovi', 'binary_sensor.kodinhoitohuone_kodinhoitohuoneen_oven_kytkin_ovi', 'binary_sensor.keittio_jaakaapin_ovi_ovi', 'binary_sensor.keittio_pakastimen_ovi_ovi'] | select('is_state', 'on') | list | count == 0 else 'red' }}"
+          ikoni: "{{ 'mdi:door-closed-lock' if ['binary_sensor.keittio_keittion_ovikytkin_ovi', 'binary_sensor.kodinhoitohuone_kodinhoitohuoneen_oven_kytkin_ovi', 'binary_sensor.keittio_jaakaapin_ovi_ovi', 'binary_sensor.keittio_pakastimen_ovi_ovi'] | select('is_state', 'on') | list | count == 0 else 'mdi:door-open' }}"
+
+      - name: Tabletti valot
+        unique_id: tabletti_valot
+        # Lasketaan vain yksittäiset valot (ei huoneryhmiä, Huen alueita eikä
+        # kameroiden merkkivaloja). Sama valolista on Valot-välilehdellä.
+        state: >
+          {% set huoneet = {
+            'Makuuhuone': ['light.makuuhuone_makuuhuone_1', 'light.makuuhuone_makuuhuone_2', 'light.makuuhuone_makuuhuone_3', 'light.makuuhuone_janeten_yovalo', 'light.makuuhuone_tomin_yovalo'],
+            'Työhuone': ['light.tyohuone_tyohuone_1', 'light.tyohuone_tyohuone_2', 'light.tyohuone_tyohuone_3', 'light.tyohuone_tyohuone_poytalamppu'],
+            'Vierashuone': ['light.vierashuone_vierashuone_1', 'light.vierashuone_vierashuone_2', 'light.vierashuone_vierashuone_3', 'light.vierashuone_vierashuone_poytalamppu'],
+            'Ruokailutila': ['light.hue_ambiance_luster_1', 'light.hue_ambiance_luster_2', 'light.hue_ambiance_luster_3', 'light.hue_ambiance_luster_4', 'light.hue_ambiance_luster_5', 'light.hue_ambiance_luster_6'],
+            'Ulkovalot': ['light.autokatos_valonheitin', 'light.etuovi_valonheitin']} %}
+          {% set paalla = huoneet.values() | sum(start=[]) | select('is_state', 'on') | list | count %}
+          {{ 'Kaikki valot pois' if paalla == 0 else ('Valoja päällä: ' ~ paalla) }}
+        attributes:
+          toissijainen: >
+            {% set huoneet = {
+              'Makuuhuone': ['light.makuuhuone_makuuhuone_1', 'light.makuuhuone_makuuhuone_2', 'light.makuuhuone_makuuhuone_3', 'light.makuuhuone_janeten_yovalo', 'light.makuuhuone_tomin_yovalo'],
+              'Työhuone': ['light.tyohuone_tyohuone_1', 'light.tyohuone_tyohuone_2', 'light.tyohuone_tyohuone_3', 'light.tyohuone_tyohuone_poytalamppu'],
+              'Vierashuone': ['light.vierashuone_vierashuone_1', 'light.vierashuone_vierashuone_2', 'light.vierashuone_vierashuone_3', 'light.vierashuone_vierashuone_poytalamppu'],
+              'Ruokailutila': ['light.hue_ambiance_luster_1', 'light.hue_ambiance_luster_2', 'light.hue_ambiance_luster_3', 'light.hue_ambiance_luster_4', 'light.hue_ambiance_luster_5', 'light.hue_ambiance_luster_6'],
+              'Ulkovalot': ['light.autokatos_valonheitin', 'light.etuovi_valonheitin']} %}
+            {% set ns = namespace(l=[]) %}
+            {% for h, valot in huoneet.items() if valot | select('is_state', 'on') | list | count > 0 %}{% set ns.l = ns.l + [h] %}{% endfor %}
+            {{ ns.l | join(', ') if ns.l else 'Napauta ohjataksesi valoja' }}
+          vari: >
+            {% set huoneet = {
+              'Makuuhuone': ['light.makuuhuone_makuuhuone_1', 'light.makuuhuone_makuuhuone_2', 'light.makuuhuone_makuuhuone_3', 'light.makuuhuone_janeten_yovalo', 'light.makuuhuone_tomin_yovalo'],
+              'Työhuone': ['light.tyohuone_tyohuone_1', 'light.tyohuone_tyohuone_2', 'light.tyohuone_tyohuone_3', 'light.tyohuone_tyohuone_poytalamppu'],
+              'Vierashuone': ['light.vierashuone_vierashuone_1', 'light.vierashuone_vierashuone_2', 'light.vierashuone_vierashuone_3', 'light.vierashuone_vierashuone_poytalamppu'],
+              'Ruokailutila': ['light.hue_ambiance_luster_1', 'light.hue_ambiance_luster_2', 'light.hue_ambiance_luster_3', 'light.hue_ambiance_luster_4', 'light.hue_ambiance_luster_5', 'light.hue_ambiance_luster_6'],
+              'Ulkovalot': ['light.autokatos_valonheitin', 'light.etuovi_valonheitin']} %}
+            {% set paalla = huoneet.values() | sum(start=[]) | select('is_state', 'on') | list | count %}
+            {{ 'grey' if paalla == 0 else 'amber' }}
+          ikoni: >
+            {% set huoneet = {
+              'Makuuhuone': ['light.makuuhuone_makuuhuone_1', 'light.makuuhuone_makuuhuone_2', 'light.makuuhuone_makuuhuone_3', 'light.makuuhuone_janeten_yovalo', 'light.makuuhuone_tomin_yovalo'],
+              'Työhuone': ['light.tyohuone_tyohuone_1', 'light.tyohuone_tyohuone_2', 'light.tyohuone_tyohuone_3', 'light.tyohuone_tyohuone_poytalamppu'],
+              'Vierashuone': ['light.vierashuone_vierashuone_1', 'light.vierashuone_vierashuone_2', 'light.vierashuone_vierashuone_3', 'light.vierashuone_vierashuone_poytalamppu'],
+              'Ruokailutila': ['light.hue_ambiance_luster_1', 'light.hue_ambiance_luster_2', 'light.hue_ambiance_luster_3', 'light.hue_ambiance_luster_4', 'light.hue_ambiance_luster_5', 'light.hue_ambiance_luster_6'],
+              'Ulkovalot': ['light.autokatos_valonheitin', 'light.etuovi_valonheitin']} %}
+            {% set paalla = huoneet.values() | sum(start=[]) | select('is_state', 'on') | list | count %}
+            {{ 'mdi:lightbulb-off-outline' if paalla == 0 else 'mdi:lightbulb-group' }}
+
+      - name: Tabletti sahko
+        unique_id: tabletti_sahko
+        state: >
+          {# Kokonaishinta + suluissa veroton myyntihinta (pörssihinta + marginaali, ALV 0 %) #}
+          {% set nyt = states('sensor.sahkon_kokonaishinta') %}
+          {% set e = 'sensor.nord_pool_fi_current_price' %}
+          {% set yks = state_attr(e, 'unit_of_measurement') | default('', true) %}
+          {% set raaka = states(e) | float(none) %}
+          {% if raaka is none %}{% set myynti = none %}
+          {% elif 'MWh' in yks %}{% set myynti = raaka / 10 %}
+          {% elif yks | lower in ['c/kwh', 'snt/kwh', 'cent/kwh', 'ct/kwh'] %}{% set myynti = raaka %}
+          {% else %}{% set myynti = raaka * 100 %}{% endif %}
+          {% if myynti is not none %}{% set myynti = myynti + states('input_number.sahko_marginaali') | float(0) %}{% endif %}
+          {% if nyt | is_number %}
+            Sähkö {{ nyt | float | round(1) }} c/kWh{% if myynti is not none %} (myynti {{ myynti | round(1) }} c alv 0){% endif %}
+          {% else %}Sähkön hinta ei saatavilla{% endif %}
+        attributes:
+          toissijainen: >
+            {% set nyt = states('sensor.sahkon_kokonaishinta') %}
+            {% set taso = '' %}
+            {% if nyt | is_number %}
+              {% set n = nyt | float %}
+              {% set taso = 'Halpaa' if n <= 12 else ('Kallista' if n >= 20 else 'Normaali hinta') %}
+            {% endif %}
+            {% set t = state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or [] %}
+            {% set hm = state_attr('sensor.tabletti_sahkon_hinnat', 'huomenna') or [] %}
+            {% set yhd = (t if t | count == 96 else []) + hm %}
+            {% set nyt_i = now().hour * 4 + now().minute // 15 %}
+            {% set ns = namespace(paras=none, i=none) %}
+            {% for i in range(nyt_i, (yhd | count) - 11) %}
+              {% set w = yhd[i:i + 12] | select('number') | list %}
+              {% if w | count == 12 %}
+                {% set ka = (w | sum) / 12 %}
+                {% if ns.paras is none or ka < ns.paras %}{% set ns.paras = ka %}{% set ns.i = i %}{% endif %}
+              {% endif %}
+            {% endfor %}
+            {% macro klo(i) %}{{ (i % 96) // 4 }}.{{ '%02d' | format((i % 4) * 15) }}{% endmacro %}
+            {% set halvin = ('halvin 3 h ' ~ ('tänään' if ns.i < 96 else 'huomenna') ~ ' klo ' ~ klo(ns.i) ~ '–' ~ klo(ns.i + 12)
+                             ~ ' (' ~ (ns.paras | round(1)) ~ ' c)') if ns.i is not none else '' %}
+            {{ [taso, halvin] | select | join(' · ') }}
+          vari: >
+            {% set nyt = states('sensor.sahkon_kokonaishinta') %}
+            {% if not nyt | is_number %}grey
+            {% elif nyt | float <= 12 %}green
+            {% elif nyt | float >= 20 %}red
+            {% else %}amber{% endif %}
+          ikoni: mdi:flash
+
+      - name: Tabletti lampo
+        unique_id: tabletti_lampo
+        state: >
+          {# Keittiön mittarin ja NIBEn huoneanturin keskiarvo (ilmalampopumppu_ohjaus.yaml) #}
+          {% set h = states('sensor.ilp_huonelampo') %}
+          {% if not h | is_number %}{% set h = states('sensor.keittio_ikea_lampomittari_lampotila') %}{% endif %}
+          {{ ('Sisällä ' ~ (h | float | round(1)) ~ ' °C') if h | is_number else 'Sisälämpö ei saatavilla' }}
+        attributes:
+          toissijainen: >
+            {% set tav = state_attr('climate.olohuone', 'temperature') %}
+            {% if is_state('climate.olohuone', 'off') %}Ilmalämpöpumppu pois päältä
+            {% else %}Ilmalämpöpumppu {{ tav }} °C · {{ 'älyohjaus päällä' if is_state('input_boolean.ilma_seuranta', 'on') else 'käsiohjaus' }}{% endif %}
+          vari: "{{ 'grey' if is_state('climate.olohuone', 'off') else 'deep-orange' }}"
+          ikoni: mdi:heat-pump-outline
+
+      - name: Tabletti sauna
+        unique_id: tabletti_sauna
+        state: >
+          {% set t = states('sensor.sauna_seuranta_lampo') %}
+          {% set tav = states('input_number.sauna_tavoite') | float(78) %}
+          {% set tt = (t | float | round(0) | int) if t | is_number else '?' %}
+          {% if is_state('binary_sensor.sauna_seuranta_lammitys', 'on') and t | is_number and t | float >= tav %}Sauna on valmis ({{ tt }} °C)
+          {% elif is_state('binary_sensor.sauna_seuranta_lammitys', 'on') %}Sauna lämpenee ({{ tt }} °C)
+          {% elif is_state('input_boolean.sauna_kaynnistetty_kasin', 'on') %}Saunan lämmitys aloitettu
+          {% else %}
+            {# MyHarvia ei raportoi levossa: yli 10 min vanha lukema ei kerro nykyistä lämpöä #}
+            {% set e = states.sensor.sauna_seuranta_lampo %}
+            {% set tuore = e is not none and (now() - e.last_changed).total_seconds() < 600 %}
+            {{ ('Sauna jäähtyy (' ~ tt ~ ' °C)') if tuore and t | is_number and t | float >= 30 else 'Sauna ei ole päällä' }}
+          {% endif %}
+        attributes:
+          toissijainen: >
+            {%- set t = states('sensor.sauna_seuranta_lampo') -%}
+            {%- set on = is_state('binary_sensor.sauna_seuranta_lammitys', 'on') -%}
+            {%- set valmis_tila = on and t | is_number and t | float >= states('input_number.sauna_tavoite') | float(78) -%}
+            {%- set lampenee = on or is_state('input_boolean.sauna_kaynnistetty_kasin', 'on') -%}
+            {% set valmis = states('sensor.sauna_valmis_arviolta') %}
+            {% set arvio = states('sensor.sauna_lammitysaika_arvio') %}
+            {% set halvin = states('input_text.sauna_halvin') %}
+            {% if valmis_tila %}Hyviä löylyjä!
+            {% elif valmis not in ['unknown', 'unavailable'] %}Valmis arviolta klo {{ (valmis | as_datetime | as_local).strftime('%H.%M') }}
+            {% else %}
+              {%- set osat = [] -%}
+              {%- if arvio | is_number %}{% set osat = osat + ['Lämpenee noin ' ~ arvio ~ ' min'] %}{% endif -%}
+              {%- if now().hour < 21 and halvin not in ['unknown', 'unavailable', '', 'Hintoja ei saatu'] %}{% set osat = osat + ['halvin vuoro: ' ~ halvin.split(',')[0] | lower] %}{% endif -%}
+              {{ osat | join(' · ') }}
+            {%- endif %}
+          vari: >
+            {%- set t = states('sensor.sauna_seuranta_lampo') -%}
+            {%- set on = is_state('binary_sensor.sauna_seuranta_lammitys', 'on') -%}
+            {%- set valmis_tila = on and t | is_number and t | float >= states('input_number.sauna_tavoite') | float(78) -%}
+            {%- set lampenee = on or is_state('input_boolean.sauna_kaynnistetty_kasin', 'on') -%}
+            {{ 'green' if valmis_tila else ('deep-orange' if lampenee else 'grey') }}
+          ikoni: >
+            {%- set t = states('sensor.sauna_seuranta_lampo') -%}
+            {%- set on = is_state('binary_sensor.sauna_seuranta_lammitys', 'on') -%}
+            {%- set valmis_tila = on and t | is_number and t | float >= states('input_number.sauna_tavoite') | float(78) -%}
+            {%- set lampenee = on or is_state('input_boolean.sauna_kaynnistetty_kasin', 'on') -%}
+            {{ 'mdi:fire' if lampenee else 'mdi:fireplace-off' }}
+
+  - sensor:
+      # Ovet huomioidaan vasta kun ne ovat olleet auki yli 2 min (ei hälytä ohikulkiessa)
+      - name: Tabletti huomiot
+        unique_id: tabletti_huomiot
+        icon: mdi:alert-circle-outline
+        state: >
+          {% set ns = namespace(l=[]) %}
+          {% macro auki(e, m) -%}
+            {%- set s = expand(e) -%}
+            {{ s | count > 0 and s[0].state == 'on' and now() - s[0].last_changed > timedelta(minutes=m) }}
+          {%- endmacro %}
+          {% if auki('binary_sensor.keittio_jaakaapin_ovi_ovi', 1) == 'True' %}
+            {% set ns.l = ns.l + ['Jääkaapin ovi on auki'] %}{% endif %}
+          {% if auki('binary_sensor.keittio_pakastimen_ovi_ovi', 1) == 'True' %}
+            {% set ns.l = ns.l + ['Pakastimen ovi on auki'] %}{% endif %}
+          {% if is_state('input_boolean.jaakaappi_lampo_halytys', 'on') %}
+            {% set jl = states('sensor.ruuvitag_29ef_lampotila') %}
+            {% set ns.l = ['Jääkaappi lämmin' ~ ((' (' ~ (jl | float | round(1)) ~ ' °C)') if jl | is_number else '')] + ns.l %}{% endif %}
+          {% if is_state('binary_sensor.imuri_ongelma', 'on') and is_state('input_boolean.kuvaustila', 'off') %}
+            {% set ns.l = ns.l + ['Imurilla on ongelma'] %}{% endif %}
+          {# laitevirheet piilotetaan kuvaustilassa #}
+          {% if is_state('binary_sensor.tarkea_laite_ilman_yhteytta', 'on') and is_state('input_boolean.kuvaustila', 'off') %}
+            {% set ns.l = ns.l + ['Ei yhteyttä: ' ~ (state_attr('binary_sensor.tarkea_laite_ilman_yhteytta', 'laitteet') or []) | join(', ')] %}{% endif %}
+          {% if is_state('binary_sensor.nibe_menovesi_jaljessa', 'on') %}
+            {% set ns.l = ns.l + ['Maalämpö: menovesi jää tavoitteesta'] %}{% endif %}
+          {# Puhelinten virheelliset poissaolot (packages/sijainti_seuranta.yaml); ei yöllä, ettei näyttö kirkastu #}
+          {% if is_state('input_boolean.kuvaustila', 'off') and not is_state('sensor.tabletti_nayttojakso', 'yo') %}
+            {% for h, nimi in [('tomi', 'Tomin'), ('puoliso', 'Janeten')] %}
+              {% set d = state_attr('sensor.sijainnin_virhepoissaolot', h) or {} %}
+              {% if d.get('n', 0) | int > 0 %}
+                {% set ns.l = ns.l + [nimi ~ ' puhelin: ' ~ d.n ~ ' virheellistä poissaoloa tänään (pisin ' ~ d.pisin_s ~ ' s)'] %}
+              {% endif %}
+            {% endfor %}
+          {% endif %}
+          {% set suod = states('sensor.nibe_suodatin') %}
+          {% if suod | is_number and suod | int <= 0 %}
+            {% set ns.l = ns.l + ['Ilmanvaihdon suodatin vaihdettava'] %}{% endif %}
+          {% if auki('binary_sensor.keittio_keittion_ovikytkin_ovi', 2) == 'True' %}
+            {% set ns.l = ns.l + ['Keittiön ovi on auki'] %}{% endif %}
+          {% if auki('binary_sensor.kodinhoitohuone_kodinhoitohuoneen_oven_kytkin_ovi', 2) == 'True' %}
+            {% set ns.l = ns.l + ['Kodinhoitohuoneen ovi on auki'] %}{% endif %}
+          {% set akku = states('sensor.rutinoffi_akun_varaustaso') %}
+          {# Tesla-muistutukset piilotetaan kuvaustilassa #}
+          {% if is_state('input_boolean.kuvaustila', 'on') %}
+          {% elif is_state('device_tracker.rutinoffi_sijainti', 'home') and now().hour >= 18
+                and not is_state('binary_sensor.rutinoffi_latauskaapeli', 'on') %}
+            {% set ns.l = ns.l + ['Tesla ei ole laturissa' ~ ((' (akku ' ~ (akku | float | round(0) | int) ~ ' %)') if akku | is_number else '')] %}
+          {% elif akku | is_number and akku | float < 20 %}
+            {% set ns.l = ns.l + ['Teslan akku on vähissä (' ~ (akku | float | round(0) | int) ~ ' %)'] %}
+          {% endif %}
+          {# Tesla: normaalilataus jää tekemättä hinnan takia (packages/tesla_latausoptimointi.yaml) #}
+          {% set ts = 'sensor.tesla_lataussuunnitelma' %}
+          {% set tj = state_attr(ts, 'jatko') %}
+          {% set tt = state_attr(ts, 'taso') %}
+          {% if is_state('input_boolean.kuvaustila', 'off') and is_state('device_tracker.rutinoffi_sijainti', 'home')
+                and is_state('binary_sensor.rutinoffi_latauskaapeli', 'on') and (tj == 'liian_kallis' or tt == 'vali') %}
+            {% set norm = states('input_number.tesla_lataus_tavoite') | int(80) %}
+            {% set mh = state_attr(ts, 'myyntihinta_normaali') %}
+            {% set ns.l = ns.l + ['Tesla: ei ladata ' ~ norm ~ ' %:iin, sähkö kallista'
+                ~ ((' (myynti ' ~ (mh | float | round(1) | string | replace('.', ',')) ~ ' c > ' ~ states('input_number.tesla_lataus_hintaraja') | int ~ ' c)') if mh | is_number else '')
+                ~ ('. Ladataan ' ~ state_attr(ts, 'tavoite') ~ ' %:iin' if tt == 'vali' and tj != 'liian_kallis' else '')
+                ~ ((', akku ' ~ (akku | float | round(0) | int) ~ ' %') if akku | is_number else '')] %}
+          {% endif %}
+          {% if is_state('input_boolean.kayttovesi_halytys', 'on') %}
+            {% set ns.l = ['Käyttövesi jäähtyy nopeasti (' ~ states('sensor.kayttoveden_lasku') ~ ' °C / ' ~ states('input_select.kayttovesi_lasku_aika') ~ ')'] + ns.l %}{% endif %}
+          {# Huldan viikkopunnitus sunnuntaisin (packages/hulda_paino.yaml), klo 8–21 #}
+          {% set hl = state_attr('sensor.hulda_paino', 'loki') or [] %}
+          {% set hv = hl[-1].pvm if hl else '' %}
+          {% set hpv = (now().date() - (hv | as_datetime).date()).days if hv else 99 %}
+          {% if 8 <= now().hour < 21 and hpv > 0 and (now().isoweekday() == 7 or hpv > 7) %}
+            {% set ns.l = ns.l + ['Huldan viikkopunnitus (edellinen ' ~ hpv ~ ' vrk sitten)'] %}{% endif %}
+          {# Huldan rokotus, madotus ja eläinlääkäri (packages/hulda_terveys.yaml): edellisenä päivänä, samana päivänä ja myöhässä #}
+          {% for e, nimi in [('input_datetime.hulda_seuraava_rokotus', 'rokotus'), ('input_datetime.hulda_seuraava_madotus', 'madotus'), ('input_datetime.hulda_seuraava_ell', 'eläinlääkäri')] %}
+            {% set hd = states(e) %}
+            {% if hd not in ['unknown', 'unavailable', ''] and hd >= '2001-01-01' %}
+              {% set hp = ((hd | as_datetime).date() - now().date()).days %}
+              {% if hp <= 1 %}
+                {% set ns.l = ns.l + ['Hulda: ' ~ nimi ~ ' ' ~ ('huomenna' if hp == 1 else ('tänään' if hp == 0 else 'myöhässä ' ~ (-hp) ~ ' pv'))] %}
+              {% endif %}
+            {% endif %}
+          {% endfor %}
+          {# Ilmalämpöpumppu (packages/ilp_seuranta.yaml): suodatin ja ulkoyksikkö #}
+          {% set ip = states('input_datetime.ilp_suodatin_puhdistettu') %}
+          {% if ip not in ['unknown', 'unavailable', ''] %}
+            {% set ipv = (now().date() - (ip | as_datetime).date()).days %}
+            {% if ipv >= states('input_number.ilp_suodatin_vali') | int(21) %}
+              {% set ns.l = ns.l + ['ILP: puhdista sisäyksikön suodatin (' ~ ipv ~ ' vrk edellisestä)'] %}{% endif %}
+          {% endif %}
+          {% set iu = states('sensor.f470_r_3x400v_outdoor_temperature') | float(0) %}
+          {% if 8 <= now().hour < 20 and is_state('input_boolean.ilp_ulkoyksikko_kuitattu', 'off')
+                and (states('weather.koti') in ['snowy', 'snowy-rainy'] or iu < -15) %}
+            {% set ns.l = ns.l + ['ILP: tarkista, ettei ulkoyksikkö ole lumen tai jään peitossa'] %}{% endif %}
+          {% if is_state('input_boolean.tesla_lamm_muistutus', 'on') %}
+            {% set ns.l = [states('input_text.tesla_lamm_muistutus_teksti')] + ns.l %}{% endif %}
+          {{ (ns.l | join(' | '))[:250] if ns.l else 'ok' }}
+
+  # Kiireellinen huomio: vain nämä kirkastavat tabletin näytön täyteen kirkkauteen
+  # (packages/tabletti_naytto.yaml). Muut huomiot (laite ilman yhteyttä, suodatin,
+  # Tesla ei laturissa, puhelinten sijaintivirheet ...) näkyvät listassa, mutta eivät
+  # muuta kirkkautta, jottei näyttö pala kirkkaana yöllä esim. kameran katkon takia.
+  - binary_sensor:
+      - name: Tabletti huomio kiireellinen
+        unique_id: tabletti_huomio_kiireellinen
+        icon: mdi:alert
+        state: >
+          {% macro auki(e, m) -%}
+            {%- set s = expand(e) -%}
+            {{ s | count > 0 and s[0].state == 'on' and now() - s[0].last_changed > timedelta(minutes=m) }}
+          {%- endmacro %}
+          {{ auki('binary_sensor.keittio_jaakaapin_ovi_ovi', 1) == 'True'
+             or auki('binary_sensor.keittio_pakastimen_ovi_ovi', 1) == 'True'
+             or auki('binary_sensor.keittio_keittion_ovikytkin_ovi', 2) == 'True'
+             or auki('binary_sensor.kodinhoitohuone_kodinhoitohuoneen_oven_kytkin_ovi', 2) == 'True'
+             or is_state('input_boolean.jaakaappi_lampo_halytys', 'on')
+             or is_state('input_boolean.kayttovesi_halytys', 'on')
+             or is_state('input_boolean.tesla_lamm_muistutus', 'on') }}
+
+  # Varttihinnat Nord Poolista: haetaan eilinen, tämä ja huominen (Suomen
+  # vuorokausi alkaa Nord Poolin edellisenä päivänä klo 23 CET).
+  - triggers:
+      # Vartin välein (20 s vartin vaihdon jälkeen): tila (kellonaika) muuttuu, jolloin
+      # hintakaaviot piirtyvät uudelleen ja "nyt"-viiva siirtyy ilman sivun latausta
+      - trigger: time_pattern
+        minutes: "/15"
+        seconds: 20
+      # Heti vuorokauden vaihduttua, jotta "tanaan" vaihtuu keskiyöllä eikä vasta 00.02
+      - trigger: time
+        at: "00:00:15"
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: [input_number.sahko_siirto, input_number.sahko_vero, input_number.sahko_alv, input_number.sahko_marginaali]
+    actions:
+      - variables:
+          r_eilen: {}
+          r_tanaan: {}
+          r_huomenna: {}
+      - action: nordpool.get_prices_for_date
+        continue_on_error: true
+        data:
+          config_entry: "01M4TDBWRA431WSGPTA7X8RNGZ"
+          date: "{{ (now() - timedelta(days=1)).date() }}"
+          areas: FI
+          currency: EUR
+        response_variable: r_eilen
+      - action: nordpool.get_prices_for_date
+        continue_on_error: true
+        data:
+          config_entry: "01M4TDBWRA431WSGPTA7X8RNGZ"
+          date: "{{ now().date() }}"
+          areas: FI
+          currency: EUR
+        response_variable: r_tanaan
+      - action: nordpool.get_prices_for_date
+        continue_on_error: true
+        data:
+          config_entry: "01M4TDBWRA431WSGPTA7X8RNGZ"
+          date: "{{ (now() + timedelta(days=1)).date() }}"
+          areas: FI
+          currency: EUR
+        response_variable: r_huomenna
+      - variables:
+          kaikki: >
+            {{ (r_eilen or {}).get('FI', []) + (r_tanaan or {}).get('FI', []) + (r_huomenna or {}).get('FI', []) }}
+    sensor:
+      - name: Tabletti sahkon hinnat
+        unique_id: tabletti_sahkon_hinnat
+        icon: mdi:chart-bar
+        state: "{{ now().strftime('%H:%M') }}"
+        attributes:
+          # 96 varttihintaa c/kWh (sis. siirto, vero, ALV), indeksi = vartti
+          # Suomen vuorokauden alusta (0 = 00.00-00.15, 95 = 23.45-24.00).
+          tanaan: >
+            {% set paiva = 0 %}
+            {% set siirto = states('input_number.sahko_siirto') | float(0) %}
+            {% set vero = states('input_number.sahko_vero') | float(0) %}
+            {% set vero = vero + states('input_number.sahko_marginaali') | float(0) %}   {# marginaali lasketaan samaan #}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set pv = (now() + timedelta(days=paiva)).date() %}
+            {% set ns = namespace(p=[]) %}
+            {% for r in kaikki %}
+              {% set s = r.start | as_datetime | as_local %}
+              {% set e = r.end | as_datetime | as_local %}
+              {% for j in range(((e - s).total_seconds() // 900) | int) %}
+                {% set t = s + timedelta(minutes=15 * j) %}
+                {% if t.date() == pv %}
+                  {% set ns.p = ns.p + [[t.hour * 4 + t.minute // 15, ((r.price / 10 + siirto + vero) * (1 + alv / 100)) | round(2)]] %}
+                {% endif %}
+              {% endfor %}
+            {% endfor %}
+            {% set m = dict(ns.p) %}
+            {% set out = namespace(l=[]) %}
+            {% for i in range(96) %}{% set out.l = out.l + [m.get(i)] %}{% endfor %}
+            {{ out.l if out.l | select('number') | list | count > 0 else [] }}
+          # Huominen näytetään vasta, kun koko vuorokausi 00-24 on julkaistu
+          huomenna: >
+            {% set paiva = 1 %}
+            {% set siirto = states('input_number.sahko_siirto') | float(0) %}
+            {% set vero = states('input_number.sahko_vero') | float(0) %}
+            {% set vero = vero + states('input_number.sahko_marginaali') | float(0) %}   {# marginaali lasketaan samaan #}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set pv = (now() + timedelta(days=paiva)).date() %}
+            {% set ns = namespace(p=[]) %}
+            {% for r in kaikki %}
+              {% set s = r.start | as_datetime | as_local %}
+              {% set e = r.end | as_datetime | as_local %}
+              {% for j in range(((e - s).total_seconds() // 900) | int) %}
+                {% set t = s + timedelta(minutes=15 * j) %}
+                {% if t.date() == pv %}
+                  {% set ns.p = ns.p + [[t.hour * 4 + t.minute // 15, ((r.price / 10 + siirto + vero) * (1 + alv / 100)) | round(2)]] %}
+                {% endif %}
+              {% endfor %}
+            {% endfor %}
+            {% set m = dict(ns.p) %}
+            {% set out = namespace(l=[]) %}
+            {% for i in range(96) %}{% set out.l = out.l + [m.get(i)] %}{% endfor %}
+            {{ out.l if out.l | select('number') | list | count >= 92 else [] }}
+          # Vuorokauden alku Suomen aikaa (Home Assistantin aikavyöhyke) millisekunteina.
+          # Kaaviot sijoittavat vartin i kohtaan alku + i x 15 min, joten tabletin
+          # selaimen aikavyöhyke ei vaikuta siihen, mille kellonajalle hinta piirtyy.
+          tanaan_alku: "{{ (today_at('00:00').timestamp() * 1000) | int }}"
+          huomenna_alku: "{{ ((today_at('00:00') + timedelta(days=1)).timestamp() * 1000) | int }}"
+          ylihuomenna_alku: "{{ ((today_at('00:00') + timedelta(days=2)).timestamp() * 1000) | int }}"
+          # Hinnan osat, joilla kaavio laskee kokonaishinnasta verottoman myyntihinnan
+          # (myynti = kokonais / (1 + alv) - siirto - vero) Koti-välilehden pylväiden väriä varten
+          siirto: "{{ states('input_number.sahko_siirto') | float(0) }}"
+          vero: "{{ states('input_number.sahko_vero') | float(0) }}"
+          alv: "{{ states('input_number.sahko_alv') | float(0) }}"
+
+script:
+  tabletti_tesla_lammita:
+    alias: Tabletti - lämmitä auto nyt
+    icon: mdi:car-seat-heater
+    mode: restart
+    sequence:
+      - action: button.press
+        continue_on_error: true
+        target: { entity_id: button.rutinoffi_herata }
+      - delay: "00:00:20"
+      - action: climate.set_temperature
+        continue_on_error: true
+        target: { entity_id: climate.rutinoffi_ilmasto }
+        data: { temperature: 21 }
+      - action: climate.turn_on
+        target: { entity_id: climate.rutinoffi_ilmasto }
+      # Sammutus 30 min kuluttua, jos auto on yhä parkissa kotona
+      - delay: "00:30:00"
+      - condition: template
+        value_template: "{{ states('sensor.rutinoffi_vaihteen_tila') | lower in ['p', 'park', 'parked'] }}"
+      - condition: state
+        entity_id: device_tracker.rutinoffi_sijainti
+        state: "home"
+      - action: climate.turn_off
+        target: { entity_id: climate.rutinoffi_ilmasto }
+
+  tabletti_tesla_sammuta:
+    alias: Tabletti - sammuta auton lämmitys
+    icon: mdi:car-off
+    sequence:
+      - action: script.turn_off
+        target: { entity_id: script.tabletti_tesla_lammita }
+      - action: climate.turn_off
+        target: { entity_id: climate.rutinoffi_ilmasto }

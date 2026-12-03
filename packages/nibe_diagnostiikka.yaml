@@ -1,0 +1,408 @@
+# NIBE F470: KÄYTTÖVEDEN LATAUKSET, VASTUKSEN KULUTUS JA ENERGIAPROFIILI
+# Tallenna: /config/packages/nibe_diagnostiikka.yaml
+#
+# Tausta: 19.11.2026 huomattiin, että käyttöveden lataus kesti öisin tuntikausia (esim.
+# 22.14–4.56), varaaja lämpeni vain 1–2 °C ja sähkövastus avusti koko ajan. Tämä paketti
+# seuraa asiaa, jotta syy löytyy ja korjauksen vaikutus näkyy luvuin.
+# Dokumentti: Claude Docs "NIBE F470: käyttöveden ongelma ja energiatehokkuus".
+#
+#   sensor.nibe_kayttovesilataus   tila = käynnissä olevan käyttövesilatauksen kesto (min, 0 = ei
+#                                  latausta). Attribuutti d: käynnissä oleva lataus (alku, BT7
+#                                  alussa, vastuksen kWh), lataukset (40 viimeisintä: alku, kesto,
+#                                  varaajan nousu °C, vastuksen kWh ja €) sekä tämän päivän
+#                                  vastuksen kulutus eriteltynä käyttöveteen ja lämmitykseen.
+#   sensor.nibe_paivahistoria      yksi rivi per päivä (klo 23.59.20, 180 päivää): ulkolämpö,
+#                                  kompressorin tunnit ja kWh, käyttöveden osuus, vastuksen kWh ja
+#                                  €, lataukset ja pisin lataus, saunapäivä, sähkön hinta (päivän
+#                                  keskihinta, käyttövesilatausten aikainen keskihinta ja vastuksen
+#                                  sähkön keskihinta c/kWh). Energiaprofiilin pohja.
+#   sensor.nibe_muutosloki         asetusmuutokset päivämäärineen (tabletista kirjattuna).
+#
+# Ilmoitukset (Tomin puhelin):
+#   * käyttövesilataus on kestänyt yli rajan (oletus 120 min; saunaillan latauksessa 2 × raja, koska
+#     lämpimän veden kulutus on silloin suurimmillaan; sauna = sauna lämmitetty 6 h sisällä)
+#   * viikkoraportti sunnuntaisin klo 18.00
+#   * kertailmoitus (input_boolean.nibe_ilmoita_seuraava_lataus): kun seuraava käyttövesilataus
+#     alkaa ja kun sähkövastus käynnistyy sen aikana -> katso pumpun valikko 3.1 (asteminuutit).
+#     Kytkin sammuu itsestään vastusilmoituksen jälkeen (tai kun lataus päättyy ilman vastusta).
+# Asetukset ja näkymä: tablettinäkymä -> Nibe -> Diagnostiikka.
+#
+# Vastuksen teho: sensor.nibe_lisavastus_teho (energia_laitteet.yaml). Jako käyttöveteen ja
+# lämmitykseen pumpun käyttötilan mukaan (sensor.f470_r_3x400v_priority).
+# Kompressorin kWh on arvio (opittu teho, nibe_seuranta.yaml).
+
+input_number:
+  nibe_lataus_raja_min:
+    name: Ilmoita, kun käyttövesilataus kestää yli
+    min: 30
+    max: 480
+    step: 15
+    unit_of_measurement: min
+    icon: mdi:timer-alert-outline
+
+input_boolean:
+  nibe_diagnostiikka_ilmoitukset:
+    name: NIBE-diagnostiikan ilmoitukset
+    icon: mdi:bell-ring-outline
+  nibe_diagnostiikka_alustettu:
+    name: NIBE-diagnostiikka alustettu
+  nibe_ilmoita_seuraava_lataus:
+    name: Ilmoita seuraavasta käyttövesilatauksesta
+    icon: mdi:bell-alert
+
+input_text:
+  nibe_ilmoitettu_lataus:
+    name: NIBE pitkästä latauksesta ilmoitettu (alkuaika)
+    max: 40
+  nibe_muutos:
+    name: Kirjaa NIBEn asetusmuutos
+    max: 200
+    icon: mdi:pencil
+
+script:
+  nibe_kirjaa_muutos:
+    alias: Kirjaa NIBEn asetusmuutos
+    icon: mdi:notebook-edit
+    sequence:
+      - condition: template
+        # tyhjä tai "unknown" (teksti ei ehtinyt tallentua kenttään ennen napin painamista) ei kirjaudu
+        value_template: >
+          {{ states('input_text.nibe_muutos') | trim | length > 0
+             and states('input_text.nibe_muutos') not in ['unknown', 'unavailable'] }}
+      - event: nibe_muutos_kirjattu
+        event_data:
+          teksti: "{{ states('input_text.nibe_muutos') | trim }}"
+      - action: input_text.set_value
+        target: { entity_id: input_text.nibe_muutos }
+        data: { value: "" }
+
+template:
+  # 1. Käyttövesilataukset ja vastuksen kulutus (minuutin välein)
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    sensor:
+      - name: NIBE käyttövesilataus
+        unique_id: nibe_kayttovesilataus
+        icon: mdi:water-boiler
+        unit_of_measurement: min
+        # Kesto edellisen minuutin tiedoista (tila on enintään minuutin jäljessä)
+        state: >
+          {% set l = (this.attributes.get('d') or {}).get('lataus') %}
+          {{ ((now() - as_datetime(l.alku)).total_seconds() / 60) | round(0) | int if l else 0 }}
+        attributes:
+          d: >
+            {% set o = this.attributes.get('d') or {} %}
+            {% set n = now().replace(microsecond=0) %}
+            {% set pvm = n.strftime('%Y-%m-%d') %}
+            {% set kv = is_state('sensor.f470_r_3x400v_priority', 'Hot water') %}
+            {% set bt7 = states('sensor.f470_r_3x400v_hot_water_top_bt7') | float(0) %}
+            {% set dk = states('sensor.nibe_lisavastus_teho') | float(0) / 60 %}
+            {% set hinta = states('sensor.sahkon_kokonaishinta') | float(0) %}
+            {% set de = dk * hinta / 100 %}
+            {% set hm = 1 if hinta > 0 else 0 %}
+            {% set p0 = o.get('paiva') or {} %}
+            {% if p0.get('pvm') != pvm %}{% set p0 = {} %}{% endif %}
+            {% set kv_kwh = p0.get('kv_kwh', 0) | float(0) + (dk if kv else 0) %}
+            {% set lam_kwh = p0.get('lam_kwh', 0) | float(0) + (0 if kv else dk) %}
+            {% set eur = p0.get('eur', 0) | float(0) + de %}
+            {% set lkm = p0.get('lataukset', 0) | int(0) %}
+            {% set pisin = p0.get('pisin', 0) | int(0) %}
+            {# hinta: päivän minuuttikeskiarvo ja käyttövesilatausten aikainen keskiarvo (c/kWh) #}
+            {% set hsum = p0.get('hsum', 0) | float(0) + hinta %}
+            {% set hmin = p0.get('hmin', 0) | int(0) + hm %}
+            {% set kv_hsum = p0.get('kv_hsum', 0) | float(0) + (hinta if kv else 0) %}
+            {% set kv_min = p0.get('kv_min', 0) | int(0) + (hm if kv else 0) %}
+            {% set lista = o.get('lataukset') or [] %}
+            {% set l = o.get('lataus') %}
+            {% if kv and not l %}
+              {% set ts = state_attr('input_datetime.sauna_sessio_alku', 'timestamp') | float(0) %}
+              {% set sauna = ts > 0 and n.timestamp() - ts < 6 * 3600 %}
+              {% set l = {'alku': n.isoformat(), 't0': bt7, 'kwh': dk | round(3), 'eur': de | round(4), 'sauna': sauna,
+                          'hsum': hinta | round(2), 'hmin': hm, 'spa': states('sensor.f470_r_3x400v_mode_smart_price_adaption') | int(0)} %}
+            {% elif kv and l %}
+              {% set l = {'alku': l.alku, 't0': l.t0, 'kwh': (l.kwh | float(0) + dk) | round(3),
+                          'eur': (l.eur | float(0) + de) | round(4), 'sauna': l.get('sauna', false),
+                          'hsum': (l.get('hsum', 0) | float(0) + hinta) | round(2), 'hmin': l.get('hmin', 0) | int(0) + hm,
+                          'spa': l.get('spa', 0)} %}
+            {% elif l %}
+              {% set kesto = ((n - as_datetime(l.alku)).total_seconds() / 60) | round(0) | int %}
+              {% set lista = ([{'alku': l.alku, 'kesto': kesto, 'nousu': (bt7 - l.t0 | float(0)) | round(1),
+                                'loppu_t': bt7 | round(1), 'kwh': l.kwh | float(0) | round(2),
+                                'eur': l.eur | float(0) | round(2), 'sauna': l.get('sauna', false),
+                                'hinta': (l.get('hsum', 0) | float(0) / l.get('hmin', 1) | int(1)) | round(1) if l.get('hmin', 0) | int(0) > 0 else none,
+                                'spa': l.get('spa', 0)}] + lista)[:40] %}
+              {% set lkm = lkm + 1 %}
+              {% set pisin = [pisin, kesto] | max %}
+              {% set l = none %}
+            {% endif %}
+            {{ {'lataus': l, 'lataukset': lista,
+                'paiva': {'pvm': pvm, 'kv_kwh': kv_kwh | round(3), 'lam_kwh': lam_kwh | round(3),
+                          'eur': eur | round(3), 'lataukset': lkm, 'pisin': pisin,
+                          'hsum': hsum | round(1), 'hmin': hmin, 'kv_hsum': kv_hsum | round(1), 'kv_min': kv_min}} }}
+
+  # 2. Päivähistoria energiaprofiilia ja viikkoraporttia varten
+  - triggers:
+      - trigger: time
+        at: "23:59:20"   # ennen kuin kompressorin päiväkulutus nollautuu 23.59.30
+    sensor:
+      - name: NIBE päivähistoria
+        unique_id: nibe_paivahistoria
+        icon: mdi:calendar-text
+        unit_of_measurement: pv
+        state: "{{ [(this.attributes.get('historia') or []) | count + 1, 180] | min }}"
+        attributes:
+          historia: >
+            {% set h = this.attributes.get('historia') or [] %}
+            {% set d = state_attr('sensor.nibe_kayttovesilataus', 'd') or {} %}
+            {% set p = d.get('paiva') or {} %}
+            {% set pvm = now().strftime('%Y-%m-%d') %}
+            {% set tanaan = (d.get('lataukset') or []) | selectattr('alku', 'search', '^' ~ pvm) | list %}
+            {% set l = d.get('lataus') %}
+            {% set kesken = ((now() - as_datetime(l.alku)).total_seconds() / 60) | round(0) | int if l else 0 %}
+            {% set kesto = tanaan | sum(attribute='kesto') %}
+            {% set lam = states('sensor.nibe_kompressori_lammitys_tanaan') | float(0) %}
+            {% set kvh = states('sensor.nibe_kompressori_kayttovesi_tanaan') | float(0) %}
+            {% set komp_kwh = states('sensor.nibe_kompressorin_kulutus_tanaan') | float(0) %}
+            {% set vastus = p.get('kv_kwh', 0) | float(0) + p.get('lam_kwh', 0) | float(0) %}
+            {% set rivi = {
+              'pvm': pvm,
+              'ulko': states('sensor.f470_r_3x400v_average_outdoor_temp_bt1') | float(0) | round(1),
+              'huone': states('sensor.f470_r_3x400v_room_temperature_bt50') | float(0) | round(1),
+              'komp_h': states('sensor.nibe_kompressori_kaynti_tanaan') | float(0) | round(1),
+              'lam_h': lam | round(1),
+              'kv_h': kvh | round(1),
+              'kv_osuus': (kvh / (lam + kvh) * 100) | round(0) | int if lam + kvh > 0 else 0,
+              'komp_kwh': komp_kwh | round(1),
+              'vastus_kv_kwh': p.get('kv_kwh', 0) | float(0) | round(1),
+              'vastus_lam_kwh': p.get('lam_kwh', 0) | float(0) | round(1),
+              'vastus_eur': p.get('eur', 0) | float(0) | round(2),
+              'yht_kwh': (komp_kwh + vastus) | round(1),
+              'lataukset': p.get('lataukset', 0) | int(0),
+              'pisin_min': [p.get('pisin', 0) | int(0), kesken] | max,
+              'sauna': states('input_datetime.sauna_sessio_alku')[:10] == pvm,
+              'aikakerroin': states('sensor.f470_r_3x400v_time_factor_add_heat') | float(0) | round(1),
+              'nousu_h': ((tanaan | sum(attribute='nousu')) / kesto * 60) | round(1) if kesto > 0 else none,
+              'hinta_ka': (p.get('hsum', 0) | float(0) / p.get('hmin', 1) | int(1)) | round(1) if p.get('hmin', 0) | int(0) > 0 else none,
+              'kv_hinta': (p.get('kv_hsum', 0) | float(0) / p.get('kv_min', 1) | int(1)) | round(1) if p.get('kv_min', 0) | int(0) > 0 else none,
+              'vastus_ckwh': (p.get('eur', 0) | float(0) / vastus * 100) | round(1) if vastus > 0.05 else none,
+              'sauna_lataus_kwh': tanaan | selectattr('sauna', 'eq', true) | sum(attribute='kwh') | round(1)
+            } %}
+            {{ ([rivi] + (h | rejectattr('pvm', 'eq', pvm) | list))[:180] }}
+
+  # 3. Asetusmuutosten loki
+  - triggers:
+      - trigger: event
+        event_type: nibe_muutos_kirjattu
+    sensor:
+      - name: NIBE muutosloki
+        unique_id: nibe_muutosloki
+        icon: mdi:notebook-edit
+        state: "{{ trigger.event.data.teksti[:250] }}"
+        attributes:
+          loki: >
+            {% set l = (this.attributes.get('loki') or []) | rejectattr('teksti', 'in', ['unknown', 'unavailable', '']) | list %}
+            {{ ([{'pvm': now().strftime('%Y-%m-%d'), 'klo': now().strftime('%H.%M'),
+                  'teksti': trigger.event.data.teksti}] + l)[:50] }}
+
+automation:
+  - alias: NIBE-diagnostiikka - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.nibe_diagnostiikka_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.nibe_lataus_raja_min }
+        data: { value: 120 }
+      - action: input_boolean.turn_on
+        target:
+          entity_id: [input_boolean.nibe_diagnostiikka_ilmoitukset, input_boolean.nibe_diagnostiikka_alustettu]
+
+  - alias: NIBE-diagnostiikka - pitkä käyttövesilataus
+    mode: single
+    # Saunaillan latauksille (sauna lämmitetty 6 h sisällä latauksen alusta) raja on kaksinkertainen,
+    # koska lämpimän veden kulutus on silloin suurimmillaan. Kustakin latauksesta ilmoitetaan kerran.
+    trigger:
+      - platform: time_pattern
+        minutes: "/5"
+    condition:
+      - condition: state
+        entity_id: input_boolean.nibe_diagnostiikka_ilmoitukset
+        state: "on"
+      - condition: template
+        value_template: >
+          {% set l = (state_attr('sensor.nibe_kayttovesilataus', 'd') or {}).get('lataus') %}
+          {% set raja = states('input_number.nibe_lataus_raja_min') | int(120) * (2 if l and l.get('sauna') else 1) %}
+          {{ l is not none and states('sensor.nibe_kayttovesilataus') | int(0) > raja
+             and states('input_text.nibe_ilmoitettu_lataus') != l.alku }}
+    action:
+      - variables:
+          l: "{{ (state_attr('sensor.nibe_kayttovesilataus', 'd') or {}).get('lataus') or {} }}"
+          bt7: "{{ states('sensor.f470_r_3x400v_hot_water_top_bt7') | float(0) }}"
+      - action: input_text.set_value
+        target: { entity_id: input_text.nibe_ilmoitettu_lataus }
+        data: { value: "{{ l.alku }}" }
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: NIBE lataa käyttövettä pitkään
+          message: >
+            Käyttövesilataus on kestänyt {{ states('sensor.nibe_kayttovesilataus') }} min
+            (alkoi klo {{ (l.alku | as_datetime | as_local).strftime('%H.%M') if l.alku is defined else '?' }}).
+            Varaaja: {{ l.t0 | float(0) | round(1) }} → {{ bt7 | round(1) }} °C.
+            Vastus tämän latauksen aikana {{ l.kwh | float(0) | round(1) }} kWh
+            ({{ (l.eur | float(0)) | round(2) }} €).{{ ' Saunailta: osa latauksesta on normaalia varaajan täyttöä, raja kaksinkertainen.' if l.sauna | default(false) else '' }}
+          data:
+            tag: nibe_pitka_lataus
+            channel: NIBE-diagnostiikka
+            url: /dashboard-tabletti/nibe
+
+  - alias: NIBE-diagnostiikka - viikkoraportti
+    mode: single
+    trigger:
+      - platform: time
+        at: "18:00:00"
+    condition:
+      - condition: time
+        weekday: [sun]
+      - condition: state
+        entity_id: input_boolean.nibe_diagnostiikka_ilmoitukset
+        state: "on"
+      - condition: template
+        value_template: "{{ (state_attr('sensor.nibe_paivahistoria', 'historia') or []) | count >= 3 }}"
+    action:
+      - variables:
+          h: "{{ state_attr('sensor.nibe_paivahistoria', 'historia') or [] }}"
+          raja: "{{ states('input_number.nibe_lataus_raja_min') | int(120) }}"
+          t: >
+            {% set v = h[:7] %}
+            {% set e = h[7:14] %}
+            {% set n = v | count %}
+            {% set ulko = (v | sum(attribute='ulko') / n) | round(1) %}
+            {% set kwh = v | sum(attribute='yht_kwh') | round(0) | int %}
+            {% set kvh = v | sum(attribute='kv_h') %}
+            {% set lamh = v | sum(attribute='lam_h') %}
+            {% set osuus = (kvh / (kvh + lamh) * 100) | round(0) | int if kvh + lamh > 0 else 0 %}
+            {% set vkwh = (v | sum(attribute='vastus_kv_kwh') + v | sum(attribute='vastus_lam_kwh')) | round(0) | int %}
+            {% set veur = v | sum(attribute='vastus_eur') | round(2) %}
+            {% set pisin = v | map(attribute='pisin_min') | max %}
+            {% set pitkat = v | selectattr('pisin_min', 'gt', raja) | list | count %}
+            {% set rivi1 = n ~ ' pv, ulkona keskim. ' ~ ulko ~ ' °C: NIBE ' ~ kwh ~ ' kWh (arvio), käyttöveden osuus kompressorista ' ~ osuus ~ ' %.' %}
+            {% set rivi2 = 'Vastus ' ~ vkwh ~ ' kWh / ' ~ veur ~ ' €. Pisin käyttövesilataus ' ~ pisin ~ ' min, yli ' ~ raja ~ ' min latauksia ' ~ pitkat ~ ' päivänä.' %}
+            {% set hk = v | selectattr('hinta_ka', 'number') | map(attribute='hinta_ka') | list %}
+            {% set kh = v | selectattr('kv_hinta', 'number') | map(attribute='kv_hinta') | list %}
+            {% set vc = (veur / vkwh * 100) | round(1) if vkwh > 0 else none %}
+            {% set rivi_h = ('Hinta: päivät keskim. ' ~ ((hk | sum / hk | count) | round(1)) ~ ' c/kWh'
+                             ~ (', käyttövesilatausten aikana ' ~ ((kh | sum / kh | count) | round(1)) ~ ' c/kWh' if kh else '')
+                             ~ (', vastuksen sähkö ' ~ vc ~ ' c/kWh' if vc is not none else '') ~ '.') if hk else '' %}
+            {% set sp = v | selectattr('sauna', 'eq', true) | list %}
+            {% set ms = v | rejectattr('sauna', 'eq', true) | list %}
+            {% macro vk(l) %}{{ ((l | sum(attribute='vastus_kv_kwh') + l | sum(attribute='vastus_lam_kwh')) / l | count) | round(1) }}{% endmacro %}
+            {% set rivi_s = ('Saunapäiviä ' ~ sp | count ~ ': vastus saunapäivinä ' ~ vk(sp) ~ ' kWh/pv, muina ' ~ vk(ms) ~ ' kWh/pv.') if sp and ms else ('Saunapäiviä ' ~ sp | count ~ '.') %}
+            {% if e | count >= 3 %}
+              {% set m = e | count %}
+              {% set ulko_e = (e | sum(attribute='ulko') / m) | round(1) %}
+              {% set kwh_e = (e | sum(attribute='yht_kwh') / m * n) | round(0) | int %}
+              {% set veur_e = (e | sum(attribute='vastus_eur') / m * n) | round(2) %}
+              {% set rivi3 = 'Edellinen viikko: ulkona ' ~ ulko_e ~ ' °C, NIBE ' ~ kwh_e ~ ' kWh, vastus ' ~ veur_e ~ ' € (skaalattu yhtä monelle päivälle).' %}
+            {% else %}{% set rivi3 = '' %}{% endif %}
+            {{ rivi1 ~ '\n' ~ rivi2 ~ ('\n' ~ rivi_h if rivi_h else '') ~ '\n' ~ rivi_s ~ ('\n' ~ rivi3 if rivi3 else '') }}
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: NIBE viikkoraportti
+          message: "{{ t }}"
+          data:
+            tag: nibe_viikkoraportti
+            channel: NIBE-diagnostiikka
+            url: /dashboard-tabletti/nibe
+
+  # Kertailmoitus seuraavasta latauksesta: lataus alkaa / vastus käynnistyy latauksen aikana
+  - alias: NIBE-diagnostiikka - seuraava lataus
+    mode: queued
+    trigger:
+      - platform: state
+        entity_id: sensor.f470_r_3x400v_priority
+        to: "Hot water"
+        id: alkoi
+      - platform: numeric_state
+        entity_id: sensor.nibe_lisavastus_teho
+        above: 0.05
+        id: vastus
+      - platform: state
+        entity_id: sensor.f470_r_3x400v_priority
+        from: "Hot water"
+        id: paattyi
+    condition:
+      - condition: state
+        entity_id: input_boolean.nibe_ilmoita_seuraava_lataus
+        state: "on"
+    action:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: alkoi
+            sequence:
+              - action: notify.tomi
+                continue_on_error: true
+                data:
+                  title: NIBE aloitti käyttövesilatauksen
+                  message: >
+                    Lataus alkoi klo {{ now().strftime('%H.%M') }}. Varaaja
+                    {{ states('sensor.f470_r_3x400v_hot_water_charging_bt6') }} °C (BT6).
+                    Vastus {{ states('sensor.nibe_lisavastus_teho') }} kW.
+                    {{ 'Vastus on jo päällä: katso nyt pumpun valikko 3.1 Huoltotiedot (asteminuutit ja lisälämpö) ja ota kuva.'
+                       if states('sensor.nibe_lisavastus_teho') | float(0) > 0.05 else 'Ilmoitan erikseen, kun vastus käynnistyy.' }}
+                  data:
+                    tag: nibe_seuraava_lataus
+                    channel: NIBE-diagnostiikka
+                    priority: high
+              - if:
+                  - condition: numeric_state
+                    entity_id: sensor.nibe_lisavastus_teho
+                    above: 0.05
+                then:
+                  - action: input_boolean.turn_off
+                    target: { entity_id: input_boolean.nibe_ilmoita_seuraava_lataus }
+          - conditions:
+              - condition: trigger
+                id: vastus
+              - condition: state
+                entity_id: sensor.f470_r_3x400v_priority
+                state: "Hot water"
+            sequence:
+              - action: notify.tomi
+                continue_on_error: true
+                data:
+                  title: NIBE – vastus käynnistyi latauksen aikana
+                  message: >
+                    Vastus {{ states('sensor.nibe_lisavastus_teho') }} kW klo {{ now().strftime('%H.%M') }},
+                    varaaja {{ states('sensor.f470_r_3x400v_hot_water_charging_bt6') }} °C (BT6).
+                    Katso nyt pumpun valikko 3.1 Huoltotiedot: asteminuutit ja lisälämpö. Ota kuva.
+                  data:
+                    tag: nibe_seuraava_lataus
+                    channel: NIBE-diagnostiikka
+                    priority: high
+              - action: input_boolean.turn_off
+                target: { entity_id: input_boolean.nibe_ilmoita_seuraava_lataus }
+          - conditions:
+              - condition: trigger
+                id: paattyi
+            sequence:
+              - action: notify.tomi
+                continue_on_error: true
+                data:
+                  title: NIBE – lataus päättyi ilman vastusta
+                  message: >
+                    Käyttövesilataus päättyi klo {{ now().strftime('%H.%M') }}, eikä vastus käynnistynyt.
+                    Varaaja {{ states('sensor.f470_r_3x400v_hot_water_charging_bt6') }} °C (BT6).
+                  data:
+                    tag: nibe_seuraava_lataus
+                    channel: NIBE-diagnostiikka
+              - action: input_boolean.turn_off
+                target: { entity_id: input_boolean.nibe_ilmoita_seuraava_lataus }

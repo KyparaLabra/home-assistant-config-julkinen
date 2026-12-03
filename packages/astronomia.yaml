@@ -1,0 +1,136 @@
+# ASTRONOMIA: KUU JA TAIVAAN TAPAHTUMAT (tablettinäkymä -> Astronomia)
+# Tallenna: /config/packages/astronomia.yaml
+#
+# AURINKO: Sun2-integraatio (Marketplace: pnbruckner/ha-sun2). Tablettinäkymä etsii Sun2:n
+#   entiteetit automaattisesti (integration_entities('sun2')), joten sijainnin nimi ei ole
+#   tässä tiedostossa.
+#
+# KUU: Norjan ilmatieteenlaitoksen avoin rajapinta (api.met.no, sunrise 3.0 / moon, ei avainta).
+#   Koordinaatit otetaan Home Assistantin kotialueesta (zone.home) haun hetkellä, joten ne
+#   eivät ole tässä tiedostossa. Haku tunnin välein; rajapinta vaatii User-Agent-otsakkeen.
+#   sensor.kuu_tanaan   tila = kuun vaihekulma (0 = uusikuu, 90 = kasvava puolikuu,
+#                       180 = täysikuu, 270 = vähenevä puolikuu)
+#                       attribuutit: moonrise, moonset, high_moon (met.no:n muodossa)
+#   sensor.kuu          tila = vaiheen nimi; attribuutit: valaistu (%), nousu, lasku,
+#                       korkeimmillaan (klo), korkeus (°), seuraava täysikuu/uusikuu (pvm)
+#
+# TAPAHTUMAT: vuodenaikojen vaihteet ja meteoriparvien huiput (sensor.taivaan_tapahtumat,
+#   attribuutti tulevat: 8 seuraavaa). Meteoriparvien huippupäivät ovat vuosittain lähes samat.
+
+# 28.11.2026: met.no-haku siirretty yhteisestä rest:-listasta omaksi sensor-alustakseen.
+# Kun met.no palautti 403, koko rest-integraation käynnistys epäonnistui ja samalla katosivat
+# myös nimipäivät (packages/nimipaivat.yaml). Nyt kuun haun virhe ei kaada muita REST-sensoreita.
+sensor:
+  - platform: rest
+    name: Kuu tanaan
+    unique_id: kuu_tanaan_metno
+    resource_template: >
+      {% set z = 'zone.home' %}
+      {% set o = now().strftime('%z') %}
+      https://api.met.no/weatherapi/sunrise/3.0/moon?lat={{ state_attr(z, 'latitude') | round(2) }}&lon={{ state_attr(z, 'longitude') | round(2) }}&date={{ now().strftime('%Y-%m-%d') }}&offset={{ o[:3] }}:{{ o[3:] }}
+    scan_interval: 3600
+    timeout: 20
+    headers:
+      User-Agent: "KyparaLabra-HomeAssistant/1.1 https://github.com/KyparaLabra"
+      Accept: application/json
+    icon: mdi:moon-waning-crescent
+    unit_of_measurement: "°"
+    value_template: "{{ value_json.properties.moonphase | float(0) | round(1) if value_json is mapping and 'properties' in value_json else none }}"
+    json_attributes_path: "$.properties"
+    json_attributes:
+      - moonrise
+      - moonset
+      - high_moon
+
+template:
+  - sensor:
+      - name: Kuu
+        unique_id: kuu_vaihe
+        icon: >
+          {% set p = states('sensor.kuu_tanaan') | float(-1) %}
+          {% if p < 0 %}mdi:moon-full
+          {% elif p < 11.25 or p >= 348.75 %}mdi:moon-new
+          {% elif p < 78.75 %}mdi:moon-waxing-crescent
+          {% elif p < 101.25 %}mdi:moon-first-quarter
+          {% elif p < 168.75 %}mdi:moon-waxing-gibbous
+          {% elif p < 191.25 %}mdi:moon-full
+          {% elif p < 258.75 %}mdi:moon-waning-gibbous
+          {% elif p < 281.25 %}mdi:moon-last-quarter
+          {% else %}mdi:moon-waning-crescent{% endif %}
+        state: >
+          {% set p = states('sensor.kuu_tanaan') | float(-1) %}
+          {% if p < 0 %}tuntematon
+          {% elif p < 11.25 or p >= 348.75 %}Uusikuu
+          {% elif p < 78.75 %}Kasvava sirppi
+          {% elif p < 101.25 %}Kasvava puolikuu
+          {% elif p < 168.75 %}Kasvava kuu
+          {% elif p < 191.25 %}Täysikuu
+          {% elif p < 258.75 %}Vähenevä kuu
+          {% elif p < 281.25 %}Vähenevä puolikuu
+          {% else %}Vähenevä sirppi{% endif %}
+        attributes:
+          valaistu: >
+            {% set p = states('sensor.kuu_tanaan') | float(none) %}
+            {{ ((1 - cos(p * pi / 180)) / 2 * 100) | round(0) | int if p is not none else none }}
+          nousu: >
+            {% set r = state_attr('sensor.kuu_tanaan', 'moonrise') %}
+            {{ (r.time | as_datetime | as_local).strftime('%H.%M') if r and r.get('time') else 'ei tänään' }}
+          lasku: >
+            {% set r = state_attr('sensor.kuu_tanaan', 'moonset') %}
+            {{ (r.time | as_datetime | as_local).strftime('%H.%M') if r and r.get('time') else 'ei tänään' }}
+          korkeimmillaan: >
+            {% set r = state_attr('sensor.kuu_tanaan', 'high_moon') %}
+            {{ (r.time | as_datetime | as_local).strftime('%H.%M') if r and r.get('time') else none }}
+          korkeus: >
+            {% set r = state_attr('sensor.kuu_tanaan', 'high_moon') %}
+            {{ r.disc_centre_elevation | round(0) | int if r and r.get('disc_centre_elevation') is number else none }}
+          # seuraava täysikuu ja uusikuu vaihekulmasta (synodinen kuukausi 29,53 vrk, tarkkuus n. ±½ vrk)
+          taysikuu: >
+            {% set p = states('sensor.kuu_tanaan') | float(none) %}
+            {% if p is not none %}{% set d = ((180 - p) % 360) / 360 * 29.53 %}
+            {{ (now() + timedelta(days=d if d > 0.5 else d + 29.53)).strftime('%-d.%-m.') }}{% else %}{{ none }}{% endif %}
+          uusikuu: >
+            {% set p = states('sensor.kuu_tanaan') | float(none) %}
+            {% if p is not none %}{% set d = ((360 - p) % 360) / 360 * 29.53 %}
+            {{ (now() + timedelta(days=d if d > 0.5 else d + 29.53)).strftime('%-d.%-m.') }}{% else %}{{ none }}{% endif %}
+
+  # Vuodenaikojen vaihteet ja meteoriparvet: 8 seuraavaa tapahtumaa
+  - triggers:
+      - trigger: time
+        at: "00:00:20"
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: event_template_reloaded
+    sensor:
+      - name: Taivaan tapahtumat
+        unique_id: taivaan_tapahtumat
+        icon: mdi:star-shooting
+        # tila = päivityspäivä; tapahtumat attribuutissa tulevat
+        state: "{{ now().strftime('%Y-%m-%d') }}"
+        attributes:
+          tulevat: >
+            {% set kiinteat = [
+              ('2026-12-21', 'Talvipäivänseisaus: lyhin päivä'),
+              ('2027-03-20', 'Kevätpäiväntasaus'),
+              ('2027-06-21', 'Kesäpäivänseisaus: pisin päivä'),
+              ('2027-09-23', 'Syyspäiväntasaus'),
+              ('2027-12-22', 'Talvipäivänseisaus: lyhin päivä')] %}
+            {% set parvet = [
+              ('01-03', 'Kvadrantidien meteoriparvi huipussaan (yöllä, jopa 100 tähdenlentoa tunnissa)'),
+              ('04-22', 'Lyridien meteoriparvi huipussaan'),
+              ('08-12', 'Perseidien meteoriparvi huipussaan (elokuun tähdenlennot)'),
+              ('10-21', 'Orionidien meteoriparvi huipussaan'),
+              ('11-17', 'Leonidien meteoriparvi huipussaan'),
+              ('12-14', 'Geminidien meteoriparvi huipussaan (vuoden runsain)'),
+              ('12-22', 'Ursidien meteoriparvi huipussaan')] %}
+            {% set tanaan = now().strftime('%Y-%m-%d') %}
+            {% set ns = namespace(l=[]) %}
+            {% for p, t in kiinteat %}{% if p >= tanaan %}{% set ns.l = ns.l + [{'pvm': p, 'teksti': t}] %}{% endif %}{% endfor %}
+            {% for v in [now().year, now().year + 1] %}
+              {% for p, t in parvet %}
+                {% set d = v ~ '-' ~ p %}
+                {% if d >= tanaan %}{% set ns.l = ns.l + [{'pvm': d, 'teksti': t}] %}{% endif %}
+              {% endfor %}
+            {% endfor %}
+            {{ (ns.l | sort(attribute='pvm'))[:8] }}

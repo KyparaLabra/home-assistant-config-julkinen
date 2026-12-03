@@ -1,0 +1,250 @@
+# SÄHKÖN ANALYYSI: pohjakuorma, laskun ennuste, kulutus vs. ulkolämpö, pörssi vs. kiinteä
+# Tallenna: /config/packages/energia_analyysi.yaml
+#
+# 1. POHJAKUORMA (sensor.sahko_pohjakuorma, W)
+#    Talon pienin teho joka yö klo 2-5 (HomeWizard). Kertoo, paljonko talo kuluttaa
+#    koko ajan (jääkaapit, verkkolaitteet, valmiustilat ...). 14 viimeisintä yötä
+#    tallentuu historiaan. Vuosiarvio = W x 8 760 h, hintana laskutuskauden keskihinta.
+#
+# 2. LASKUN ENNUSTE (sensor.sahko_ennuste_myynti ja sensor.sahko_ennuste_siirto, EUR)
+#    Kuluvan laskutuskauden energiakustannus tähänastisella tahdilla koko kaudelle
+#    + perusmaksut. Myynti ja siirto erikseen (niillä on omat kautensa).
+#
+# 3. KULUTUS VS. ULKOLÄMPÖ (sensor.sahko_paivakulutus, kWh)
+#    Joka yö tallentuu edellisen päivän kulutus: koko talo, josta auton lataus,
+#    sauna ja NIBEn sähkövastus, sekä päivän keskilämpötila ulkona (NIBEn anturi).
+#    "Lämmitys ja muu" = koko talo - auto - sauna. Astepäiväluku = 17 °C - päivän
+#    keskilämpö (jos positiivinen). kWh/astepäivä kertoo lämmityksen tehokkuuden
+#    säästä riippumatta. 60 viimeisintä päivää tallentuu.
+#
+# 4. PÖRSSI VS. KIINTEÄ: vertailuhinnat alla (input_number). Vertailu tehdään
+#    tablettinäkymässä myynnin laskutuskausista (siirto on sama kummassakin).
+
+input_number:
+  sahko_kiintea_hinta:
+    name: Vertailu - kiinteä energiahinta (c/kWh, ALV mukana)
+    min: 0
+    max: 50
+    step: 0.01
+    mode: box
+    unit_of_measurement: c/kWh
+    icon: mdi:lock-outline
+  sahko_kiintea_perusmaksu:
+    name: Vertailu - kiinteän sopimuksen perusmaksu (€/kk, ALV mukana)
+    min: 0
+    max: 30
+    step: 0.01
+    mode: box
+    unit_of_measurement: €/kk
+    icon: mdi:lock-outline
+
+sensor:
+  # Ulkolämmön keskiarvo viimeisen vuorokauden ajalta (luetaan keskiyöllä = eilinen)
+  - platform: statistics
+    name: Ulkolampo keskiarvo 24h
+    unique_id: ulkolampo_keskiarvo_24h
+    entity_id: sensor.f470_r_3x400v_outdoor_temperature
+    state_characteristic: mean
+    max_age:
+      hours: 24
+    sampling_size: 5000
+    precision: 1
+
+template:
+  # ---------------- 1. Pohjakuorma ----------------
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+    sensor:
+      - name: Sahko pohjakuorma
+        unique_id: sahko_pohjakuorma
+        icon: mdi:power-sleep
+        unit_of_measurement: W
+        device_class: power
+        state: >
+          {% set n = now() %}
+          {% set pv = n.strftime('%Y-%m-%d') %}
+          {% set m = this.attributes.get('yo_min') %}
+          {% set mpv = this.attributes.get('yo_paiva') %}
+          {% if n.hour >= 5 and mpv == pv and m is not none %}{{ m | float | round(0) | int }}
+          {% else %}{{ this.state if this.state not in ['unknown', 'unavailable'] else none }}{% endif %}
+        attributes:
+          yo_min: >
+            {% set n = now() %}
+            {% set e = 'sensor.p1_meter_teho' %}
+            {% set p = states(e) | float(none) %}
+            {% set p = p * 1000 if p is not none and state_attr(e, 'unit_of_measurement') == 'kW' else p %}
+            {% set m = this.attributes.get('yo_min') %}
+            {% set uusi = this.attributes.get('yo_paiva') != n.strftime('%Y-%m-%d') %}
+            {% if 2 <= n.hour < 5 and p is not none and p >= 0 %}
+              {{ p if (uusi or m is none) else [m | float, p] | min }}
+            {% else %}{{ m }}{% endif %}
+          yo_paiva: >
+            {% set n = now() %}
+            {{ n.strftime('%Y-%m-%d') if 2 <= n.hour < 5 else this.attributes.get('yo_paiva') }}
+          historia: >
+            {% set n = now() %}
+            {% set pv = n.strftime('%Y-%m-%d') %}
+            {% set h = this.attributes.get('historia', []) | list %}
+            {% set m = this.attributes.get('yo_min') %}
+            {% if n.hour >= 5 and this.attributes.get('yo_paiva') == pv and m is not none
+                  and (h | count == 0 or h[0].pv != pv) %}
+              {% set h = ([{'pv': pv, 'w': m | float | round(0) | int}] + h)[:14] %}
+            {% endif %}
+            {{ h }}
+          # Vuosiarvio: W x 8 760 h ja laskutuskauden keskihinta (sis. siirto, vero, ALV)
+          vuosi_kwh: >
+            {% set w = this.state | float(none) %}
+            {{ (w * 8.76) | round(0) | int if w is not none else none }}
+          vuosi_eur: >
+            {% set w = this.state | float(none) %}
+            {% set k = state_attr('sensor.sahko_keskihinta_tanaan', 'kausi') %}
+            {% set hinta = (k.eur / k.kwh * 100) if k and k.kwh | float(0) > 5 else states('sensor.sahkon_kokonaishinta') | float(15) %}
+            {{ (w * 8.76 * hinta / 100) | round(0) | int if w is not none else none }}
+
+  # ---------------- 3. Päiväkulutus ja ulkolämpö ----------------
+  - triggers:
+      - trigger: time
+        at: "00:00:45"
+        id: keskiyo
+      - trigger: homeassistant
+        event: start
+        id: kaynnistys
+    sensor:
+      - name: Sahko paivakulutus
+        unique_id: sahko_paivakulutus
+        icon: mdi:home-thermometer-outline
+        unit_of_measurement: kWh
+        # Tila = eilinen "lämmitys ja muu" (koko talo - auto - sauna)
+        state: >
+          {% set p = this.attributes.get('paivat', []) | list %}
+          {% if trigger.id == 'keskiyo' %}
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('lukema') | float(none) %}
+            {% set talo = (u - v) if (u is not none and v is not none and 0 <= u - v < 500) else none %}
+            {% set eilen = (now() - timedelta(days=1)).date() %}
+            {% macro summa(e) -%}
+              {%- set ns = namespace(s=0) -%}
+              {%- for k in state_attr(e, 'kerrat') or [] if (as_datetime(k.loppu) | as_local).date() == eilen -%}
+                {%- set ns.s = ns.s + k.kwh | float(0) -%}
+              {%- endfor -%}{{ ns.s }}
+            {%- endmacro %}
+            {% if talo is not none %}
+              {{ (talo - summa('sensor.auto_lataus_kausi') | float - summa('sensor.sauna_kulutus_kausi') | float) | round(1) }}
+            {% else %}{{ this.state if this.state not in ['unknown', 'unavailable'] else none }}{% endif %}
+          {% else %}{{ this.state if this.state not in ['unknown', 'unavailable'] else none }}{% endif %}
+        attributes:
+          lukema: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% if trigger.id == 'keskiyo' or this.attributes.get('lukema') is none %}
+              {{ u if u is not none else this.attributes.get('lukema') }}
+            {% else %}{{ this.attributes.get('lukema') }}{% endif %}
+          paivat: >
+            {% set p = this.attributes.get('paivat', []) | list %}
+            {% if trigger.id == 'keskiyo' %}
+              {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+              {% set v = this.attributes.get('lukema') | float(none) %}
+              {% set talo = (u - v) if (u is not none and v is not none and 0 <= u - v < 500) else none %}
+              {% set eilen = (now() - timedelta(days=1)).date() %}
+              {% macro summa(e) -%}
+                {%- set ns = namespace(s=0) -%}
+                {%- for k in state_attr(e, 'kerrat') or [] if (as_datetime(k.loppu) | as_local).date() == eilen -%}
+                  {%- set ns.s = ns.s + k.kwh | float(0) -%}
+                {%- endfor -%}{{ ns.s }}
+              {%- endmacro %}
+              {% set lampo = states('sensor.ulkolampo_keskiarvo_24h') | float(none) %}
+              {% if talo is not none %}
+                {% set p = ([{'pv': eilen.isoformat(),
+                              'talo': talo | round(1),
+                              'auto': summa('sensor.auto_lataus_kausi') | float | round(1),
+                              'sauna': summa('sensor.sauna_kulutus_kausi') | float | round(1),
+                              'vastus': summa('sensor.nibe_lisavastus_kausi') | float | round(1),
+                              'lampo': lampo | round(1) if lampo is not none else none}] + p)[:60] %}
+              {% endif %}
+            {% endif %}
+            {{ p }}
+
+  # ---------------- 2. Laskun ennuste ja 3b. kWh/astepäivä ----------------
+  - sensor:
+      - name: Sahko ennuste myynti
+        unique_id: sahko_ennuste_myynti
+        icon: mdi:crystal-ball
+        unit_of_measurement: EUR
+        device_class: monetary
+        # Myynnin lasku: kertynyt energiakustannus / seurattu aika x kauden pituus + perusmaksu
+        state: >
+          {% set e = 'sensor.sahko_kausi_myynti' %}
+          {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set perus = states('input_number.sahko_myynti_perusmaksu') | float(0) %}
+          {% set n = now() %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv, hour=0, minute=0, second=0, microsecond=0) %}
+          {% set seur = alku.replace(year=alku.year + 1, month=1) if alku.month == 12 else alku.replace(month=alku.month + 1) %}
+          {% set al = state_attr(e, 'alkoi') %}
+          {% set ts = (today_at('00:00') - timedelta(days=(n.date() - as_datetime(al).date()).days)) if al else alku %}
+          {% set ts = [ts, alku] | max %}
+          {% set seurattu = (n - ts).total_seconds() %}
+          {% if seurattu >= 86400 and states(e) | is_number %}
+            {{ (states(e) | float / seurattu * (seur - alku).total_seconds() + perus) | round(2) }}
+          {% else %}{{ none }}{% endif %}
+        attributes:
+          kausi_loppuu: >
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv) %}
+            {% set seur = alku.replace(year=alku.year + 1, month=1) if alku.month == 12 else alku.replace(month=alku.month + 1) %}
+            {{ (seur - timedelta(days=1)).strftime('%Y-%m-%d') }}
+
+      - name: Sahko ennuste siirto
+        unique_id: sahko_ennuste_siirto
+        icon: mdi:crystal-ball
+        unit_of_measurement: EUR
+        device_class: monetary
+        # Siirron lasku: kertynyt energiakustannus / seurattu aika x kauden pituus + perusmaksu
+        state: >
+          {% set e = 'sensor.sahko_kausi_siirto' %}
+          {% set pv = [[states('input_number.sahko_siirto_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set perus = states('input_number.sahko_siirto_perusmaksu') | float(0) %}
+          {% set n = now() %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv, hour=0, minute=0, second=0, microsecond=0) %}
+          {% set seur = alku.replace(year=alku.year + 1, month=1) if alku.month == 12 else alku.replace(month=alku.month + 1) %}
+          {% set al = state_attr(e, 'alkoi') %}
+          {% set ts = (today_at('00:00') - timedelta(days=(n.date() - as_datetime(al).date()).days)) if al else alku %}
+          {% set ts = [ts, alku] | max %}
+          {% set seurattu = (n - ts).total_seconds() %}
+          {% if seurattu >= 86400 and states(e) | is_number %}
+            {{ (states(e) | float / seurattu * (seur - alku).total_seconds() + perus) | round(2) }}
+          {% else %}{{ none }}{% endif %}
+        attributes:
+          kausi_loppuu: >
+            {% set pv = [[states('input_number.sahko_siirto_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv) %}
+            {% set seur = alku.replace(year=alku.year + 1, month=1) if alku.month == 12 else alku.replace(month=alku.month + 1) %}
+            {{ (seur - timedelta(days=1)).strftime('%Y-%m-%d') }}
+
+      # Lämmityksen tehokkuus: (koko talo - auto - sauna) kWh / astepäivä (17 °C), 7 vrk
+      - name: Sahko kwh per astepaiva
+        unique_id: sahko_kwh_per_astepaiva
+        icon: mdi:snowflake-thermometer
+        unit_of_measurement: kWh/°Cvrk
+        state: >
+          {% set p = state_attr('sensor.sahko_paivakulutus', 'paivat') or [] %}
+          {% set ns = namespace(k=0, h=0) %}
+          {% for d in p[:7] if d.lampo is not none %}
+            {% set ns.k = ns.k + d.talo - d.auto - d.sauna %}
+            {% set ns.h = ns.h + [17 - d.lampo, 0] | max %}
+          {% endfor %}
+          {{ (ns.k / ns.h) | round(2) if ns.h >= 5 else none }}
+        attributes:
+          edellinen_viikko: >
+            {% set p = state_attr('sensor.sahko_paivakulutus', 'paivat') or [] %}
+            {% set ns = namespace(k=0, h=0) %}
+            {% for d in p[7:14] if d.lampo is not none %}
+              {% set ns.k = ns.k + d.talo - d.auto - d.sauna %}
+              {% set ns.h = ns.h + [17 - d.lampo, 0] | max %}
+            {% endfor %}
+            {{ (ns.k / ns.h) | round(2) if ns.h >= 5 else none }}

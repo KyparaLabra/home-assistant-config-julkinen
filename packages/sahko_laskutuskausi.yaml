@@ -1,0 +1,360 @@
+# SÄHKÖN LASKUTUSKAUDET: myynti ja siirto erikseen, kertyvä hinta ja menneet kaudet
+# Tallenna: /config/packages/sahko_laskutuskausi.yaml
+#
+# Toiminta:
+#   * Myynnillä ja siirrolla on kummallakin oma laskutuskauden alkupäivä
+#     (esim. myynti 10. päivä, siirto 25. päivä). Asetukset: tablettinäkymä ->
+#     Energia -> Laskutuskausi -> asetukset (sama ikkuna kuin siirtohinta, vero ja ALV).
+#   * Minuutin välein HomeWizardin kulutuslukeman kasvu kerrotaan sen hetken hinnalla:
+#       myynti = (pörssihinta + myyntimarginaali) * (1 + ALV %)
+#       siirto = (siirtohinta + sähkövero) * (1 + ALV %)
+#   * Kun uusi kausi alkaa, päättynyt kausi tallentuu historiaan (24 viimeisintä)
+#     ja summa alkaa nollasta. Toimii, vaikka Home Assistant olisi ollut
+#     vaihtohetkellä pois päältä: kausi vaihtuu seuraavalla päivityksellä.
+#   * Perusmaksut (€/kk, ALV mukana) näkyvät kuluvalla kaudella kertyvänä osuutena
+#     (kauden kulunut osuus x kuukausimaksu) ja päättyneellä kaudella kokonaisina.
+#     Yhteissummat: sensor.sahko_kausi_myynti_yhteensa ja sensor.sahko_kausi_siirto_yhteensa.
+#   * Alkupäivä 1-28 (29.-31. päivää ei kaikissa kuukausissa ole).
+#
+# Huom: ensimmäinen kausi on vajaa, koska seuranta alkaa käyttöönottopäivästä.
+# Jos muutat alkupäivää kesken kauden, kesken oleva kausi voi päättyä heti.
+
+input_number:
+  sahko_myynti_alkupaiva:
+    name: Myynnin laskutuskausi alkaa (kuukauden päivä)
+    min: 1
+    max: 28
+    step: 1
+    mode: box
+    icon: mdi:calendar-start
+  sahko_siirto_alkupaiva:
+    name: Siirron laskutuskausi alkaa (kuukauden päivä)
+    min: 1
+    max: 28
+    step: 1
+    mode: box
+    icon: mdi:calendar-start
+  sahko_myynti_perusmaksu:
+    name: Myynnin perusmaksu (€/kk, ALV mukana)
+    min: 0
+    max: 50
+    step: 0.01
+    mode: box
+    unit_of_measurement: €/kk
+    icon: mdi:cash-clock
+  sahko_siirto_perusmaksu:
+    name: Siirron perusmaksu (€/kk, ALV mukana)
+    min: 0
+    max: 100
+    step: 0.01
+    mode: box
+    unit_of_measurement: €/kk
+    icon: mdi:cash-clock
+  sahko_marginaali:
+    name: Myyntimarginaali (c/kWh, ilman ALV:ia)
+    min: 0
+    max: 10
+    step: 0.0001
+    mode: box
+    unit_of_measurement: c/kWh
+    icon: mdi:plus-circle-outline
+
+template:
+  - triggers:
+      # Minuutin välein: mittarilukeman kasvu edellisestä minuutista x sen hetken hinta.
+      # (Aiemmin jokaisesta HomeWizardin päivityksestä muutaman sekunnin välein, mikä
+      # kirjoitti turhaan tietokantaan; tulos on käytännössä sama.)
+      - trigger: time_pattern
+        minutes: "/1"
+        id: lukema
+      # Kauden vaihto heti, kun alkupäivää muutetaan
+      - trigger: state
+        entity_id:
+          - input_number.sahko_myynti_alkupaiva
+          - input_number.sahko_siirto_alkupaiva
+        id: asetus
+    sensor:
+      # Myynti: pörssihinta + marginaali, ALV mukana
+      - name: Sahko kausi myynti
+        unique_id: sahko_kausi_myynti
+        icon: mdi:cash-multiple
+        unit_of_measurement: EUR
+        device_class: monetary
+        state: >
+          {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+          {% set v = this.attributes.get('viimeisin') | float(none) %}
+          {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+          {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set n = now() %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+          {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+          {% set uusi = alku > alkoi %}
+          {% set eur0 = 0 if uusi else this.state | float(0) %}
+          {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+          {% set e = 'sensor.nord_pool_fi_current_price' %}
+          {% set yks = state_attr(e, 'unit_of_measurement') | default('', true) %}
+          {% set raaka = states(e) | float(0) %}
+          {% if 'MWh' in yks %}{% set spot = raaka / 10 %}
+          {% elif yks | lower in ['c/kwh', 'snt/kwh', 'cent/kwh', 'ct/kwh'] %}{% set spot = raaka %}
+          {% else %}{% set spot = raaka * 100 %}{% endif %}
+          {% set alv = states('input_number.sahko_alv') | float(0) %}
+          {% set hinta = (spot + states('input_number.sahko_marginaali') | float(0)) * (1 + alv / 100) %}
+          {{ (eur0 + d * hinta / 100) | round(4) }}
+        attributes:
+          kwh: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('viimeisin') | float(none) %}
+            {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set e = 'sensor.nord_pool_fi_current_price' %}
+            {% set yks = state_attr(e, 'unit_of_measurement') | default('', true) %}
+            {% set raaka = states(e) | float(0) %}
+            {% if 'MWh' in yks %}{% set spot = raaka / 10 %}
+            {% elif yks | lower in ['c/kwh', 'snt/kwh', 'cent/kwh', 'ct/kwh'] %}{% set spot = raaka %}
+            {% else %}{% set spot = raaka * 100 %}{% endif %}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set hinta = (spot + states('input_number.sahko_marginaali') | float(0)) * (1 + alv / 100) %}
+            {{ (kwh0 + d) | round(3) }}
+          alkoi: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('viimeisin') | float(none) %}
+            {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set e = 'sensor.nord_pool_fi_current_price' %}
+            {% set yks = state_attr(e, 'unit_of_measurement') | default('', true) %}
+            {% set raaka = states(e) | float(0) %}
+            {% if 'MWh' in yks %}{% set spot = raaka / 10 %}
+            {% elif yks | lower in ['c/kwh', 'snt/kwh', 'cent/kwh', 'ct/kwh'] %}{% set spot = raaka %}
+            {% else %}{% set spot = raaka * 100 %}{% endif %}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set hinta = (spot + states('input_number.sahko_marginaali') | float(0)) * (1 + alv / 100) %}
+            {{ alku if uusi else alkoi }}
+          viimeisin: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('viimeisin') | float(none) %}
+            {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set e = 'sensor.nord_pool_fi_current_price' %}
+            {% set yks = state_attr(e, 'unit_of_measurement') | default('', true) %}
+            {% set raaka = states(e) | float(0) %}
+            {% if 'MWh' in yks %}{% set spot = raaka / 10 %}
+            {% elif yks | lower in ['c/kwh', 'snt/kwh', 'cent/kwh', 'ct/kwh'] %}{% set spot = raaka %}
+            {% else %}{% set spot = raaka * 100 %}{% endif %}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set hinta = (spot + states('input_number.sahko_marginaali') | float(0)) * (1 + alv / 100) %}
+            {{ u if u is not none else this.attributes.get('viimeisin') }}
+          historia: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('viimeisin') | float(none) %}
+            {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set e = 'sensor.nord_pool_fi_current_price' %}
+            {% set yks = state_attr(e, 'unit_of_measurement') | default('', true) %}
+            {% set raaka = states(e) | float(0) %}
+            {% if 'MWh' in yks %}{% set spot = raaka / 10 %}
+            {% elif yks | lower in ['c/kwh', 'snt/kwh', 'cent/kwh', 'ct/kwh'] %}{% set spot = raaka %}
+            {% else %}{% set spot = raaka * 100 %}{% endif %}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set hinta = (spot + states('input_number.sahko_marginaali') | float(0)) * (1 + alv / 100) %}
+            {% set h = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set loppu = (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d') %}
+              {% set h = [{'alku': alkoi, 'loppu': loppu,
+                           'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                           'eur': this.state | float(0) | round(2),
+                           'perus': states('input_number.sahko_myynti_perusmaksu') | float(0) | round(2)}] + h %}
+            {% endif %}
+            {{ h[:24] }}
+
+      # Siirto: siirtohinta + sähkövero, ALV mukana
+      - name: Sahko kausi siirto
+        unique_id: sahko_kausi_siirto
+        icon: mdi:transmission-tower
+        unit_of_measurement: EUR
+        device_class: monetary
+        state: >
+          {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+          {% set v = this.attributes.get('viimeisin') | float(none) %}
+          {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+          {% set pv = [[states('input_number.sahko_siirto_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set n = now() %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+          {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+          {% set uusi = alku > alkoi %}
+          {% set eur0 = 0 if uusi else this.state | float(0) %}
+          {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+          {% set alv = states('input_number.sahko_alv') | float(0) %}
+          {% set hinta = (states('input_number.sahko_siirto') | float(0) + states('input_number.sahko_vero') | float(0)) * (1 + alv / 100) %}
+          {{ (eur0 + d * hinta / 100) | round(4) }}
+        attributes:
+          kwh: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('viimeisin') | float(none) %}
+            {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+            {% set pv = [[states('input_number.sahko_siirto_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set hinta = (states('input_number.sahko_siirto') | float(0) + states('input_number.sahko_vero') | float(0)) * (1 + alv / 100) %}
+            {{ (kwh0 + d) | round(3) }}
+          alkoi: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('viimeisin') | float(none) %}
+            {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+            {% set pv = [[states('input_number.sahko_siirto_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set hinta = (states('input_number.sahko_siirto') | float(0) + states('input_number.sahko_vero') | float(0)) * (1 + alv / 100) %}
+            {{ alku if uusi else alkoi }}
+          viimeisin: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('viimeisin') | float(none) %}
+            {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+            {% set pv = [[states('input_number.sahko_siirto_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set hinta = (states('input_number.sahko_siirto') | float(0) + states('input_number.sahko_vero') | float(0)) * (1 + alv / 100) %}
+            {{ u if u is not none else this.attributes.get('viimeisin') }}
+          historia: >
+            {% set u = states('sensor.p1_meter_energian_tuonti') | float(none) %}
+            {% set v = this.attributes.get('viimeisin') | float(none) %}
+            {% set d = (u - v) if (u is not none and v is not none and 0 <= u - v < 50) else 0 %}
+            {% set pv = [[states('input_number.sahko_siirto_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv).strftime('%Y-%m-%d') %}
+            {% set alkoi = this.attributes.get('alkoi') or n.strftime('%Y-%m-%d') %}
+            {% set uusi = alku > alkoi %}
+            {% set eur0 = 0 if uusi else this.state | float(0) %}
+            {% set kwh0 = 0 if uusi else this.attributes.get('kwh', 0) | float(0) %}
+            {% set alv = states('input_number.sahko_alv') | float(0) %}
+            {% set hinta = (states('input_number.sahko_siirto') | float(0) + states('input_number.sahko_vero') | float(0)) * (1 + alv / 100) %}
+            {% set h = this.attributes.get('historia', []) | list %}
+            {% if uusi %}
+              {% set loppu = (as_datetime(alku) - timedelta(days=1)).strftime('%Y-%m-%d') %}
+              {% set h = [{'alku': alkoi, 'loppu': loppu,
+                           'kwh': this.attributes.get('kwh', 0) | float(0) | round(1),
+                           'eur': this.state | float(0) | round(2),
+                           'perus': states('input_number.sahko_siirto_perusmaksu') | float(0) | round(2)}] + h %}
+            {% endif %}
+            {{ h[:24] }}
+
+  # Kuluvan kauden yhteissumma: energia + perusmaksun kertynyt osuus
+  - sensor:
+      - name: Sahko kausi myynti yhteensa
+        unique_id: sahko_kausi_myynti_yhteensa
+        icon: mdi:cash-multiple
+        unit_of_measurement: EUR
+        device_class: monetary
+        availability: "{{ states('sensor.sahko_kausi_myynti') | is_number }}"
+        state: >
+          {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set n = now() %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv, hour=0, minute=0, second=0, microsecond=0) %}
+          {% set seur = alku.replace(year=alku.year + 1, month=1) if alku.month == 12 else alku.replace(month=alku.month + 1) %}
+          {% set osuus = (n - alku).total_seconds() / (seur - alku).total_seconds() %}
+          {% set perus = states('input_number.sahko_myynti_perusmaksu') | float(0) %}
+          {{ (states('sensor.sahko_kausi_myynti') | float(0) + perus * osuus) | round(2) }}
+        attributes:
+          energia: "{{ states('sensor.sahko_kausi_myynti') | float(0) | round(2) }}"
+          perusmaksu: >
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv, hour=0, minute=0, second=0, microsecond=0) %}
+            {% set seur = alku.replace(year=alku.year + 1, month=1) if alku.month == 12 else alku.replace(month=alku.month + 1) %}
+            {% set osuus = (n - alku).total_seconds() / (seur - alku).total_seconds() %}
+            {{ (states('input_number.sahko_myynti_perusmaksu') | float(0) * osuus) | round(2) }}
+          kwh: "{{ state_attr('sensor.sahko_kausi_myynti', 'kwh') }}"
+          # Kuluvan kauden kulunut osuus (0-1), käytetään vertailuissa
+          osuus: >
+            {% set pv = [[states('input_number.sahko_myynti_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv, hour=0, minute=0, second=0, microsecond=0) %}
+            {% set seur = alku.replace(year=alku.year + 1, month=1) if alku.month == 12 else alku.replace(month=alku.month + 1) %}
+            {{ ((n - alku).total_seconds() / (seur - alku).total_seconds()) | round(4) }}
+          alkoi: "{{ state_attr('sensor.sahko_kausi_myynti', 'alkoi') }}"
+      - name: Sahko kausi siirto yhteensa
+        unique_id: sahko_kausi_siirto_yhteensa
+        icon: mdi:transmission-tower
+        unit_of_measurement: EUR
+        device_class: monetary
+        availability: "{{ states('sensor.sahko_kausi_siirto') | is_number }}"
+        state: >
+          {% set pv = [[states('input_number.sahko_siirto_alkupaiva') | int(1), 1] | max, 28] | min %}
+          {% set n = now() %}
+          {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+          {% set alku = a.replace(day=pv, hour=0, minute=0, second=0, microsecond=0) %}
+          {% set seur = alku.replace(year=alku.year + 1, month=1) if alku.month == 12 else alku.replace(month=alku.month + 1) %}
+          {% set osuus = (n - alku).total_seconds() / (seur - alku).total_seconds() %}
+          {% set perus = states('input_number.sahko_siirto_perusmaksu') | float(0) %}
+          {{ (states('sensor.sahko_kausi_siirto') | float(0) + perus * osuus) | round(2) }}
+        attributes:
+          energia: "{{ states('sensor.sahko_kausi_siirto') | float(0) | round(2) }}"
+          perusmaksu: >
+            {% set pv = [[states('input_number.sahko_siirto_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv, hour=0, minute=0, second=0, microsecond=0) %}
+            {% set seur = alku.replace(year=alku.year + 1, month=1) if alku.month == 12 else alku.replace(month=alku.month + 1) %}
+            {% set osuus = (n - alku).total_seconds() / (seur - alku).total_seconds() %}
+            {{ (states('input_number.sahko_siirto_perusmaksu') | float(0) * osuus) | round(2) }}
+          kwh: "{{ state_attr('sensor.sahko_kausi_siirto', 'kwh') }}"
+          # Kuluvan kauden kulunut osuus (0-1), käytetään vertailuissa
+          osuus: >
+            {% set pv = [[states('input_number.sahko_siirto_alkupaiva') | int(1), 1] | max, 28] | min %}
+            {% set n = now() %}
+            {% set a = n if n.day >= pv else n.replace(day=1) - timedelta(days=1) %}
+            {% set alku = a.replace(day=pv, hour=0, minute=0, second=0, microsecond=0) %}
+            {% set seur = alku.replace(year=alku.year + 1, month=1) if alku.month == 12 else alku.replace(month=alku.month + 1) %}
+            {{ ((n - alku).total_seconds() / (seur - alku).total_seconds()) | round(4) }}
+          alkoi: "{{ state_attr('sensor.sahko_kausi_siirto', 'alkoi') }}"

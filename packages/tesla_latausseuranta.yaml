@@ -1,0 +1,242 @@
+# TESLAN YÖLATAUKSEN SEURANTA (kWh ja euroa)
+# Tallenna omaksi package-tiedostoksi: /config/packages/tesla_latausseuranta.yaml
+# Eri package-tiedostoissa saa olla samoja ylätason avaimia (input_number: jne.),
+# kunhan entiteettien tunnukset eivät mene päällekkäin.
+#
+# Käytetyt entiteetit:
+#   sensor.nord_pool_fi_current_price     Nord Poolin nykyhinta (EUR/kWh)
+#   sensor.rutinoffi_laturin_teho         Tessien latausteho (kW)
+#   binary_sensor.rutinoffi_latauskaapeli Teslan latauskaapeli kiinni
+#   device_tracker.rutinoffi_sijainti     auton sijainti
+#   notify.tomi                           ilmoitukset (packages/ilmoitukset.yaml)
+#
+# HUOM: jos latausteho on watteina (W), lisää integration-sensoriin
+# riville "unit_prefix: k" ja kustannusvirrassa jaa teho tuhannella.
+
+input_number:
+  sahko_siirto:
+    name: Siirtohinta (c/kWh, ilman ALV:ia)
+    min: 0
+    max: 20
+    step: 0.0001
+    mode: box
+    unit_of_measurement: c/kWh
+  sahko_vero:
+    name: Sähkövero + huoltovarmuusmaksu (c/kWh, ilman ALV:ia)
+    min: 0
+    max: 20
+    step: 0.001
+    mode: box
+    unit_of_measurement: c/kWh
+  sahko_alv:
+    name: ALV (%, koko hinnan päälle)
+    min: 0
+    max: 40
+    step: 0.1
+    mode: box
+    unit_of_measurement: "%"
+  tesla_yo_alku_kwh:
+    name: Tesla yö alku kWh
+    min: 0
+    max: 1000000
+    step: 0.001
+    mode: box
+  tesla_yo_alku_eur:
+    name: Tesla yö alku EUR
+    min: 0
+    max: 1000000
+    step: 0.001
+    mode: box
+
+input_datetime:
+  tesla_yo_alku:
+    name: Yölatausjakso alkaa klo
+    has_date: false
+    has_time: true
+  tesla_yo_loppu:
+    name: Yölatausjakso päättyy klo (raportti)
+    has_date: false
+    has_time: true
+  tesla_muistutus_aika:
+    name: Latausmuistutus klo
+    has_date: false
+    has_time: true
+
+template:
+  - sensor:
+      # Kokonaishinta c/kWh = (pörssihinta + myyntimarginaali + siirto + sähkövero) * (1 + ALV%)
+      # (myyntimarginaali: input_number.sahko_marginaali, paketissa sahko_laskutuskausi.yaml)
+      # (siirto ja sähkövero c/kWh, ALV koko summan päälle)
+      - name: "Sähkön kokonaishinta"
+        unique_id: sahkon_kokonaishinta_ckwh
+        unit_of_measurement: "c/kWh"
+        state_class: measurement
+        availability: >
+          {{ states('sensor.nord_pool_fi_current_price') | is_number }}
+        state: >
+          {% set e = 'sensor.nord_pool_fi_current_price' %}
+          {% set yks = state_attr(e, 'unit_of_measurement') | default('', true) %}
+          {% set raaka = states(e) | float %}
+          {% if 'MWh' in yks %}{% set spot = raaka / 10 %}
+          {% elif yks | lower in ['c/kwh', 'snt/kwh', 'cent/kwh', 'ct/kwh'] %}{% set spot = raaka %}
+          {% else %}{% set spot = raaka * 100 %}{% endif %}
+          {% set siirto = states('input_number.sahko_siirto') | float(0) %}
+          {% set vero = states('input_number.sahko_vero') | float(0) %}
+          {% set alv = states('input_number.sahko_alv') | float(0) %}
+          {% set marginaali = states('input_number.sahko_marginaali') | float(0) %}
+          {{ ((spot + marginaali + siirto + vero) * (1 + alv / 100)) | round(3) }}
+      # 29.11.2026: lataus jaetaan kotiin ja muualle (Supercharger ym.). Kotona = auton sijainti
+      # "home"; jos sijainti on tuntematon, oletetaan koti (lähes kaikki lataus tapahtuu kotona).
+      - name: "Tesla latausteho kotona"
+        unique_id: tesla_latausteho_kotona
+        unit_of_measurement: "kW"
+        device_class: power
+        state_class: measurement
+        state: >
+          {% set kotona = states('device_tracker.rutinoffi_sijainti') in ['home', 'unknown', 'unavailable'] %}
+          {{ (states('sensor.rutinoffi_laturin_teho') | float(0) if kotona else 0) | round(3) }}
+      - name: "Tesla latausteho muualla"
+        unique_id: tesla_latausteho_muualla
+        unit_of_measurement: "kW"
+        device_class: power
+        state_class: measurement
+        state: >
+          {% set kotona = states('device_tracker.rutinoffi_sijainti') in ['home', 'unknown', 'unavailable'] %}
+          {{ (0 if kotona else states('sensor.rutinoffi_laturin_teho') | float(0)) | round(3) }}
+      # Latauksen kustannusvirta EUR/h = kotona ladattu teho (kW) * kotisähkön hinta (EUR/kWh)
+      - name: "Tesla latauksen kustannusvirta"
+        unique_id: tesla_latauksen_kustannusvirta
+        unit_of_measurement: "EUR/h"
+        state_class: measurement
+        # KORJATTU: vain hinnan puuttuminen tekee tästä tuntemattoman. Kun auto nukkuu
+        # (latausteho unavailable), auto ei lataa => virta on 0 €/h. Aiemmin sensori ja
+        # sen kertymä menivät "unavailable"-tilaan aina kun auto nukahti, jolloin
+        # yöjakson alkulukemaksi tallentui 0 ja raportti näytti koko historian summan.
+        availability: >
+          {{ states('sensor.sahkon_kokonaishinta') | is_number }}
+        state: >
+          {% set kw = states('sensor.tesla_latausteho_kotona') | float(0) %}
+          {% set hinta = states('sensor.sahkon_kokonaishinta') | float / 100 %}
+          {{ (kw * hinta) | round(4) }}
+
+sensor:
+  # Teho (kW) -> energia (kWh). 29.11.2026 alkaen vain kotona ladattu (ennen kaikki lataus).
+  # Kumulatiivinen lukema jatkuu entisestä, joten historia ja muut paketit eivät katkea.
+  - platform: integration
+    source: sensor.tesla_latausteho_kotona
+    name: Tesla latausenergia
+    unique_id: tesla_latausenergia_kumulatiivinen
+    unit_time: h
+    method: left   # porrasmainen teho: left ei "levitä" hyppyjä kuten trapezoidal
+    round: 3
+  # Muualla ladattu energia (Supercharger ym.), ei hintaa (hinta riippuu latausasemasta)
+  - platform: integration
+    source: sensor.tesla_latausteho_muualla
+    name: Tesla latausenergia muualla
+    unique_id: tesla_latausenergia_muualla
+    unit_time: h
+    method: left
+    round: 3
+  # Kustannusvirta (EUR/h) -> kustannus (EUR)
+  - platform: integration
+    source: sensor.tesla_latauksen_kustannusvirta
+    name: Tesla latauskustannus kertymä
+    unique_id: tesla_latauskustannus_kumulatiivinen_v2
+    unit_time: h
+    method: left
+    round: 4
+
+automation:
+  # Jakson alussa tallennetaan kumulatiiviset lukemat
+  - alias: Tesla yölatausjakso alkaa
+    mode: single
+    trigger:
+      - platform: time
+        at: input_datetime.tesla_yo_alku
+    action:
+      # KORJATTU: ennen float(0) tallensi alkulukemaksi 0, jos kertymäsensori oli
+      # hetkellisesti unavailable. Silloin raportin "yön kustannus" oli koko
+      # kertymä alusta asti (10-100-kertainen). Nyt odotetaan kelvollisia lukemia.
+      - wait_template: >
+          {{ states('sensor.tesla_latausenergia') | is_number
+             and states('sensor.tesla_latauskustannus_kertyma') | is_number }}
+        timeout: "01:00:00"
+        continue_on_timeout: true
+      - if:
+          - condition: template
+            value_template: "{{ not wait.completed }}"
+        then:
+          - service: notify.tomi
+            data:
+              title: "Tesla latausseuranta"
+              message: >
+                Yöjakson alkulukemia ei saatu (energia:
+                {{ states('sensor.tesla_latausenergia') }}, kustannus:
+                {{ states('sensor.tesla_latauskustannus_kertyma') }}). Aamun raporttia ei lähetetä.
+          - service: input_number.set_value
+            target: { entity_id: [input_number.tesla_yo_alku_kwh, input_number.tesla_yo_alku_eur] }
+            data: { value: 0 }
+          - stop: "Alkulukemat puuttuvat"
+      - service: input_number.set_value
+        target: { entity_id: input_number.tesla_yo_alku_kwh }
+        data: { value: "{{ states('sensor.tesla_latausenergia') | float }}" }
+      - service: input_number.set_value
+        target: { entity_id: input_number.tesla_yo_alku_eur }
+        data: { value: "{{ states('sensor.tesla_latauskustannus_kertyma') | float }}" }
+
+  # Jakson lopussa lasketaan erotus ja lähetetään ilmoitus
+  - alias: Tesla yölatausraportti
+    mode: single
+    trigger:
+      - platform: time
+        at: input_datetime.tesla_yo_loppu
+    action:
+      - variables:
+          kwh: >
+            {{ (states('sensor.tesla_latausenergia') | float(0)
+                - states('input_number.tesla_yo_alku_kwh') | float(0)) | round(1) }}
+          eur: >
+            {{ (states('sensor.tesla_latauskustannus_kertyma') | float(0)
+                - states('input_number.tesla_yo_alku_eur') | float(0)) | round(2) }}
+          keskihinta: >
+            {{ ((eur | float(0)) / (kwh | float(1)) * 100) | round(1) if (kwh | float(0)) > 0 else 0 }}
+      # Raportti vain, jos alkulukemat on tallennettu ja nykylukemat ovat kelvollisia
+      - condition: template
+        value_template: >
+          {{ states('input_number.tesla_yo_alku_kwh') | float(0) > 0
+             and states('sensor.tesla_latausenergia') | is_number
+             and states('sensor.tesla_latauskustannus_kertyma') | is_number }}
+      # Ilmoitus vain, jos autoa on ladattu (yli 0,1 kWh)
+      - condition: template
+        value_template: "{{ kwh | float(0) >= 0.1 }}"
+      - service: notify.tomi
+        data:
+          title: "Tesla latasi yöllä"
+          message: >
+            Ladattu {{ kwh }} kWh, kustannus {{ eur }} €
+            (keskihinta {{ keskihinta }} c/kWh, sis. siirto, sähkövero ja ALV).
+
+  # Iltamuistutus: auto ei ole kiinni laturissa
+  - alias: Tesla latausmuistutus illalla
+    mode: single
+    trigger:
+      - platform: time
+        at: input_datetime.tesla_muistutus_aika
+    condition:
+      # Auto on kotona (jos sijaintientiteettiä ei löydy, ehto päästää läpi)
+      - condition: template
+        value_template: >
+          {{ states('device_tracker.rutinoffi_sijainti') in ['home', 'unknown', 'unavailable'] }}
+      # Latauskaapeli ei ole kiinni
+      - condition: not
+        conditions:
+          - condition: state
+            entity_id: binary_sensor.rutinoffi_latauskaapeli
+            state: "on"
+    action:
+      - service: notify.tomi
+        data:
+          title: "Tesla ei ole latauksessa"
+          message: >
+            Auto ei ole kiinni laturissa. Akku on
+            {{ states('sensor.rutinoffi_akun_varaustaso') | float(0) | round(0) }} %.

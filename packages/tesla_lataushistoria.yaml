@@ -1,0 +1,69 @@
+# TESLAN LATAUS VUOROKAUSITTAIN (klo 7–7) JA KESKIARVOT
+# Tallenna: /config/packages/tesla_lataushistoria.yaml
+#
+# Lähteet (packages/tesla_latausseuranta.yaml):
+#   sensor.tesla_latausenergia           ladattu energia yhteensä (kWh, kumulatiivinen)
+#   sensor.tesla_latauskustannus_kertyma latauksen hinta yhteensä (EUR, kokonaishinnalla:
+#                                        pörssi + marginaali + siirto + vero + ALV)
+#
+# sensor.tesla_lataushistoria (päivittyy joka aamu klo 7.00)
+#   tila      edellisen vuorokauden (eilen 7.00 – tänään 7.00) ladattu kWh
+#   alku      {kwh, eur}: kumulatiiviset lukemat edellisellä kerralla klo 7.00
+#   historia  [{pvm, kwh, eur, muu}], uusin ensin; kwh ja eur = kotona ladattu,
+#             muu = muualla ladattu kWh (Supercharger ym., ei hintaa), km = ajettu (matkamittari), pvm = vuorokauden ALKUPÄIVÄ (ilta, jolloin
+#             auto kytkettiin), enintään 400 vrk (vuoden keskiarvoa varten)
+#   Historia alustettiin 29.11.2026 pitkäaikaisista tilastoista 3.11. alkaen (ennen sitä
+#   kustannuslaskennassa oli virhe). 15.11. (118 kWh) merkittiin kokonaan muualla ladatuksi;
+#   29.11. asti muut päivät on oletettu kotilataukseksi.
+#   sensor.tesla_latausenergia_muualla (tesla_latausseuranta.yaml) kerää muun latauksen.
+#
+# Keskiarvot (kaikki vuorokaudet, myös ne joina ei ladattu) lasketaan tablettinäkymässä.
+
+template:
+  - triggers:
+      - trigger: time
+        at: "07:00:00"
+        id: aamu
+      - trigger: homeassistant
+        event: start
+        id: start
+    sensor:
+      - name: Tesla lataushistoria
+        unique_id: tesla_lataushistoria
+        icon: mdi:ev-station
+        unit_of_measurement: kWh
+        state: >
+          {% set h = this.attributes.get('historia') or [] %}
+          {% if trigger.id == 'aamu' and states('sensor.tesla_latausenergia') | is_number %}
+            {% set a = this.attributes.get('alku') or {'kwh': 800.877} %}
+            {{ (states('sensor.tesla_latausenergia') | float - a.kwh | float) | round(2) }}
+          {% else %}
+            {{ (h[0].kwh if h else this.state) | float(0) }}
+          {% endif %}
+        attributes:
+          alku: >
+            {% set a = this.attributes.get('alku') or {'kwh': 800.877, 'eur': 310.9345, 'muu': 0, 'km': 60530.521} %}
+            {% if trigger.id == 'aamu' and states('sensor.tesla_latausenergia') | is_number
+                  and states('sensor.tesla_latauskustannus_kertyma') | is_number %}
+              {{ {'kwh': states('sensor.tesla_latausenergia') | float,
+                  'eur': states('sensor.tesla_latauskustannus_kertyma') | float,
+                  'muu': states('sensor.tesla_latausenergia_muualla') | float(0),
+                  'km': states('sensor.rutinoffi_matkamittari') | float(a.get('km', 60530.521))} }}
+            {% else %}{{ a }}{% endif %}
+          historia: >
+            {% set alkuarvo = [{"pvm": "2026-11-28", "kwh": 17.05, "eur": 2.97, "muu": 0.0, "km": 21.7}, {"pvm": "2026-11-27", "kwh": 22.34, "eur": 4.58, "muu": 0.0, "km": 37.6}, {"pvm": "2026-11-26", "kwh": 19.16, "eur": 4.72, "muu": 0.0, "km": 53.0}, {"pvm": "2026-11-25", "kwh": 12.47, "eur": 2.47, "muu": 0.0, "km": 26.8}, {"pvm": "2026-11-24", "kwh": 11.17, "eur": 1.93, "muu": 0.0, "km": 21.1}, {"pvm": "2026-11-23", "kwh": 11.13, "eur": 1.1, "muu": 0.0, "km": 21.1}, {"pvm": "2026-11-22", "kwh": 13.43, "eur": 1.36, "muu": 0.0, "km": 39.0}, {"pvm": "2026-11-21", "kwh": 12.37, "eur": 1.29, "muu": 0.0, "km": 38.5}, {"pvm": "2026-11-20", "kwh": 15.17, "eur": 1.91, "muu": 0.0, "km": 20.6}, {"pvm": "2026-11-19", "kwh": 20.92, "eur": 2.7, "muu": 0.0, "km": 49.1}, {"pvm": "2026-11-18", "kwh": 0.92, "eur": 0.21, "muu": 0.0, "km": 41.7}, {"pvm": "2026-11-17", "kwh": 15.7, "eur": 2.4, "muu": 0.0, "km": 51.3}, {"pvm": "2026-11-16", "kwh": 13.43, "eur": 3.33, "muu": 0.0, "km": 44.4}, {"pvm": "2026-11-15", "kwh": 0.0, "eur": 0.0, "muu": 117.89, "km": 500.0}, {"pvm": "2026-11-14", "kwh": 17.02, "eur": 1.88, "muu": 0.0, "km": 52.6}, {"pvm": "2026-11-13", "kwh": 14.62, "eur": 1.47, "muu": 0.0, "km": 57.8}, {"pvm": "2026-11-12", "kwh": 10.28, "eur": 1.15, "muu": 0.0, "km": 31.7}, {"pvm": "2026-11-11", "kwh": 8.36, "eur": 1.41, "muu": 0.0, "km": 21.1}, {"pvm": "2026-11-10", "kwh": 16.88, "eur": 3.96, "muu": 0.0, "km": 61.7}, {"pvm": "2026-11-09", "kwh": 9.93, "eur": 1.08, "muu": 0.0, "km": 26.6}, {"pvm": "2026-11-08", "kwh": 20.77, "eur": 2.12, "muu": 0.0, "km": 79.8}, {"pvm": "2026-11-07", "kwh": 27.76, "eur": 2.78, "muu": 0.0, "km": 18.9}, {"pvm": "2026-11-06", "kwh": 0.0, "eur": 0.0, "muu": 0.0, "km": 56.9}, {"pvm": "2026-11-05", "kwh": 28.6, "eur": 2.85, "muu": 0.0, "km": 54.5}, {"pvm": "2026-11-04", "kwh": 2.39, "eur": 0.28, "muu": 0.0, "km": 37.5}, {"pvm": "2026-11-03", "kwh": 17.24, "eur": 5.78, "muu": 0.0, "km": 37.6}] %}
+            {% set h = this.attributes.get('historia') or [] %}
+            {# 29.11.2026: vanha historia ilman muu-kenttää korvataan uudella alkuarvolla #}
+            {% if h | count == 0 or 'km' not in h[-1] %}{% set h = alkuarvo %}{% endif %}
+            {% set a = this.attributes.get('alku') or {'kwh': 800.877, 'eur': 310.9345, 'muu': 0, 'km': 60530.521} %}
+            {% set pvm = (now() - timedelta(days=1)).strftime('%Y-%m-%d') %}
+            {% if trigger.id == 'aamu' and states('sensor.tesla_latausenergia') | is_number
+                  and states('sensor.tesla_latauskustannus_kertyma') | is_number
+                  and (h | count == 0 or h[0].pvm != pvm) %}
+              {% set kwh = (states('sensor.tesla_latausenergia') | float - a.kwh | float) | round(2) %}
+              {% set eur = (states('sensor.tesla_latauskustannus_kertyma') | float - a.eur | float) | round(2) %}
+              {% set muu = (states('sensor.tesla_latausenergia_muualla') | float(0) - a.get('muu', 0) | float(0)) | round(2) %}
+              {% set km0 = a.get('km', 60530.521) | float %}
+              {% set km = (states('sensor.rutinoffi_matkamittari') | float(km0) - km0) | round(1) %}
+              {{ ([{'pvm': pvm, 'kwh': [kwh, 0] | max, 'eur': [eur, 0] | max, 'muu': [muu, 0] | max, 'km': [km, 0] | max}] + h)[:400] }}
+            {% else %}{{ h }}{% endif %}

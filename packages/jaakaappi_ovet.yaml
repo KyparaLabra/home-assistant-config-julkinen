@@ -1,0 +1,103 @@
+# JÄÄKAAPIN JA PAKASTIMEN OVI AUKI -> TABLETTI ILMOITTAA ÄÄNELLÄ
+# Tallenna: /config/packages/jaakaappi_ovet.yaml
+#
+# Toiminta:
+#   * Pakastimen ovi auki yli 15 s tai jääkaapin ovi auki yli 1 min
+#     -> tabletti sanoo esim. "Pakastimen ovi on jäänyt auki."
+#   * Ilmoitus toistuu 15 sekunnin välein (enintään 20 kertaa), kunnes ovi suljetaan.
+#   * Ajat voi muuttaa: Asetukset -> Laitteet ja palvelut -> Apuvälineet (Helpers),
+#     hae "ovi auki".
+#
+# Tabletin puhe: script.tabletti_puhu, puhelimet: notify.tomi ja notify.puoliso
+# (packages/ilmoitukset.yaml).
+
+input_number:
+  pakastin_ovi_raja:
+    name: Pakastimen ovi auki, ilmoitus kun kulunut
+    min: 5
+    max: 300
+    step: 5
+    mode: box
+    unit_of_measurement: s
+    icon: mdi:fridge-bottom
+  jaakaappi_ovi_raja:
+    name: Jääkaapin ovi auki, ilmoitus kun kulunut
+    min: 10
+    max: 600
+    step: 5
+    mode: box
+    unit_of_measurement: s
+    icon: mdi:fridge-top
+  kylmaovi_toisto:
+    name: Ovi auki -ilmoituksen toistoväli
+    min: 10
+    max: 300
+    step: 5
+    mode: box
+    unit_of_measurement: s
+    icon: mdi:repeat
+
+input_boolean:
+  kylmaovet_alustettu_v2:
+    name: Jääkaapin ovihälytyksen oletukset asetettu
+
+automation:
+  # Oletusarvot vain kerran (ei "initial", koska se kumoaisi omat muutokset joka käynnistyksessä)
+  - alias: Jääkaapin ja pakastimen ovi - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.kylmaovet_alustettu_v2
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.pakastin_ovi_raja }
+        data: { value: 15 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.jaakaappi_ovi_raja }
+        data: { value: 60 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.kylmaovi_toisto }
+        data: { value: 15 }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.kylmaovet_alustettu_v2 }
+
+  - alias: Jääkaapin tai pakastimen ovi jäänyt auki
+    # Molemmat ovet voivat hälyttää yhtä aikaa toisistaan riippumatta
+    mode: parallel
+    max: 4
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.keittio_pakastimen_ovi_ovi
+        to: "on"
+        for:
+          seconds: "{{ states('input_number.pakastin_ovi_raja') | int(15) }}"
+        id: pakastin
+      - platform: state
+        entity_id: binary_sensor.keittio_jaakaapin_ovi_ovi
+        to: "on"
+        for:
+          seconds: "{{ states('input_number.jaakaappi_ovi_raja') | int(60) }}"
+        id: jaakaappi
+    variables:
+      ovi: "{{ trigger.entity_id }}"
+      viesti: >
+        {{ 'Pakastimen ovi on jäänyt auki.' if trigger.id == 'pakastin'
+           else 'Jääkaapin ovi on jäänyt auki.' }}
+    action:
+      - repeat:
+          sequence:
+            - action: script.tabletti_puhu
+              continue_on_error: true
+              data:
+                viesti: "{{ viesti }}"
+            - wait_template: "{{ is_state(ovi, 'off') }}"
+              timeout:
+                seconds: "{{ states('input_number.kylmaovi_toisto') | int(15) }}"
+              continue_on_timeout: true
+          until:
+            - condition: template
+              value_template: "{{ is_state(ovi, 'off') or repeat.index >= 20 }}"

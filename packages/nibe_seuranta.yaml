@@ -1,0 +1,356 @@
+# NIBE F470: HUOLTO JA SEURANTA
+# Tallenna: /config/packages/nibe_seuranta.yaml
+#
+# 1. Menovesi jää jälkeen: menoveden (BT2) ja lasketun menoveden ero. Jos kompressori
+#    lämmittää, mutta menovesi on yli 3 °C tavoitteen alla tunnin ajan, lämmitysteho ei
+#    riitä (sähkövastus alkaa pian auttaa) -> Huomiot-kortti ja puhelinilmoitus.
+# 2. Lämmön talteenotto: poistoilman jäähtyminen (BT20 -> BT21) kertoo, paljonko
+#    lämpöpumppu ottaa lämpöä talon poistoilmasta; tuloilman lämpeneminen (ulko -> BT22).
+# 3. Kompressorin sähkönkulutuksen arvio (ei omaa energiamittaria):
+#    * P1-mittarin tehoa näytteistetään 15 s välein (6 min muisti).
+#    * Kun kompressori pysähtyy, verrataan tehoa ennen ja jälkeen pysähdyksen. myUplinkin
+#      tila tulee noin 2 min viiveellä, joten vertailuikkunat on siirretty sen mukaan.
+#    * Pudotus opitaan erikseen lämmitykselle ja käyttövedelle (liukuva keskiarvo, 20 %),
+#      ja kulutus lasketaan minuutin välein: opittu teho x käyntiaika x sen hetken hinta.
+#    * Oppiminen ohitetaan, jos Tesla latautuu, sähkövastus on päällä tai sauna lämpiää.
+# 4. Käyttöveden lämmitys ja sähkön hinta: millä keskihinnalla käyttövesi lämmitettiin
+#    verrattuna päivän keskihintaan (14 päivän historia).
+# 6. Ilmanvaihdon suodatin: muistutus, kun suodatin on vaihdettava. Kuluminen lasketaan
+#    päivittäin: talvella (loka-huhtikuu) väli 3 kk, kesällä (touko-syyskuu) 2 kk.
+#    "Suodatin vaihdettu" -nappi Nibe-välilehdellä nollaa laskurin.
+
+input_datetime:
+  nibe_suodatin_vaihdettu:
+    name: Ilmanvaihdon suodatin vaihdettu
+    has_date: true
+    has_time: false
+
+input_number:
+  nibe_kompressori_teho_lammitys:
+    name: Kompressorin opittu teho, lämmitys
+    min: 100
+    max: 4000
+    step: 10
+    mode: box
+    unit_of_measurement: W
+    icon: mdi:engine
+  nibe_kompressori_teho_kayttovesi:
+    name: Kompressorin opittu teho, käyttövesi
+    min: 100
+    max: 4000
+    step: 10
+    mode: box
+    unit_of_measurement: W
+    icon: mdi:water-boiler
+  nibe_menovesi_raja:
+    name: Menovesi jäljessä, raja
+    min: 1
+    max: 10
+    step: 0.5
+    unit_of_measurement: °C
+    icon: mdi:thermometer-alert
+
+input_boolean:
+  nibe_seuranta_alustettu:
+    name: NIBE-seurannan oletukset asetettu
+
+script:
+  nibe_suodatin_vaihdettu:
+    alias: Ilmanvaihdon suodatin vaihdettu tänään
+    icon: mdi:air-filter
+    sequence:
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.nibe_suodatin_vaihdettu }
+        data: { date: "{{ now().date() | string }}" }
+      - action: notify.tomi
+        continue_on_error: true
+        data: { message: clear_notification, data: { tag: nibe_suodatin } }
+
+template:
+  - binary_sensor:
+      # 1. Menovesi jäljessä: kompressori lämmittää, mutta menovesi on raja-arvon verran alle tavoitteen
+      - name: NIBE menovesi jäljessä
+        unique_id: nibe_menovesi_jaljessa
+        icon: mdi:thermometer-alert
+        delay_on: "01:00:00"
+        delay_off: "00:10:00"
+        state: >
+          {% set meno = states('sensor.f470_r_3x400v_supply_line_bt2') %}
+          {% set tav = states('sensor.f470_r_3x400v_calculated_supply_climate_system_1') %}
+          {{ meno | is_number and tav | is_number
+             and is_state('binary_sensor.nibe_kompressori_lammitys', 'on')
+             and tav | float - meno | float >= states('input_number.nibe_menovesi_raja') | float(3) }}
+
+  - sensor:
+      - name: NIBE menoveden ero
+        unique_id: nibe_menoveden_ero
+        unit_of_measurement: °C
+        icon: mdi:thermometer-lines
+        # menovesi miinus laskettu menovesi (negatiivinen = jäljessä tavoitteesta)
+        state: >
+          {% set meno = states('sensor.f470_r_3x400v_supply_line_bt2') %}
+          {% set tav = states('sensor.f470_r_3x400v_calculated_supply_climate_system_1') %}
+          {{ (meno | float - tav | float) | round(1) if meno | is_number and tav | is_number else none }}
+      # 2. Lämmön talteenotto
+      - name: NIBE poistoilman jäähtyminen
+        unique_id: nibe_poistoilman_jaahtyminen
+        unit_of_measurement: °C
+        icon: mdi:air-filter
+        state: >
+          {% set a = states('sensor.f470_r_3x400v_exhaust_air_az30_bt20') %}
+          {% set b = states('sensor.f470_r_3x400v_extract_air_az30_bt21') %}
+          {{ (a | float - b | float) | round(1) if a | is_number and b | is_number else none }}
+      - name: NIBE tuloilman lämpeneminen
+        unique_id: nibe_tuloilman_lampeneminen
+        unit_of_measurement: °C
+        icon: mdi:home-import-outline
+        state: >
+          {% set a = states('sensor.f470_r_3x400v_supply_air_bt22') %}
+          {% set b = states('sensor.f470_r_3x400v_outdoor_temperature') %}
+          {{ (a | float - b | float) | round(1) if a | is_number and b | is_number else none }}
+      # 3. Kompressorin arvioitu teho nyt (opittu teho, kun kompressori käy)
+      - name: NIBE kompressorin arvioitu teho
+        unique_id: nibe_kompressori_arvioitu_teho
+        unit_of_measurement: W
+        device_class: power
+        state_class: measurement
+        state: >
+          {% if is_state('sensor.f470_r_3x400v_status_compressor', 'Operating') %}
+            {{ states('input_number.nibe_kompressori_teho_kayttovesi' if is_state('sensor.f470_r_3x400v_priority', 'Hot water')
+                      else 'input_number.nibe_kompressori_teho_lammitys') | float(0) | round(0) }}
+          {% else %}0{% endif %}
+      # 6. Suodatin: kuluminen 1/90 päivässä talvella, 1/60 kesällä
+      - name: NIBE suodatin
+        unique_id: nibe_suodatin
+        unit_of_measurement: vrk
+        icon: mdi:air-filter
+        # tila = päiviä vaihtoon (negatiivinen = myöhässä)
+        state: >
+          {% set v = states('input_datetime.nibe_suodatin_vaihdettu') %}
+          {% if v in ['unknown', 'unavailable', ''] %}{{ none }}
+          {% else %}
+            {% set alku = strptime(v, '%Y-%m-%d').date() %}
+            {% set ns = namespace(k=0, d=alku) %}
+            {% for i in range(200) if ns.k < 1 %}
+              {% set ns.k = ns.k + (1 / 60 if 5 <= ns.d.month <= 9 else 1 / 90) %}
+              {% set ns.d = ns.d + timedelta(days=1) %}
+            {% endfor %}
+            {{ (ns.d - now().date()).days }}
+          {% endif %}
+        attributes:
+          erapaiva: >
+            {% set v = states('input_datetime.nibe_suodatin_vaihdettu') %}
+            {% if v in ['unknown', 'unavailable', ''] %}{{ none }}
+            {% else %}
+              {% set ns = namespace(k=0, d=strptime(v, '%Y-%m-%d').date()) %}
+              {% for i in range(200) if ns.k < 1 %}
+                {% set ns.k = ns.k + (1 / 60 if 5 <= ns.d.month <= 9 else 1 / 90) %}
+                {% set ns.d = ns.d + timedelta(days=1) %}
+              {% endfor %}
+              {{ ns.d.strftime('%-d.%-m.%Y') }}
+            {% endif %}
+
+  # 3. P1-tehon näytteet (15 s välein, 6 min) kompressorin tehon oppimista varten
+  - triggers:
+      - trigger: time_pattern
+        seconds: "/15"
+    sensor:
+      - name: NIBE P1 näytteet
+        unique_id: nibe_p1_naytteet
+        icon: mdi:chart-timeline-variant
+        state: "{{ states('sensor.p1_meter_teho') }}"
+        attributes:
+          naytteet: >
+            {% set w = states('sensor.p1_meter_teho') %}
+            {% set vanha = this.attributes.get('naytteet') or [] %}
+            {% set uusi = vanha + ([[now().timestamp() | round(0) | int, w | float | round(0) | int]] if w | is_number else []) %}
+            {{ uusi[-24:] }}
+
+  # 3. ja 4. Kompressorin kulutus ja kustannus päivittäin + käyttöveden lämmityksen hinta
+  - triggers:
+      - trigger: time_pattern
+        minutes: "/1"
+        id: minuutti
+      - trigger: time
+        at: "23:59:30"
+        id: paiva_loppuu
+    sensor:
+      - name: NIBE kompressorin kulutus tänään
+        unique_id: nibe_kompressori_kulutus_tanaan
+        unit_of_measurement: kWh
+        icon: mdi:lightning-bolt
+        state: >
+          {% set a = this.attributes %}
+          {% if trigger.id == 'paiva_loppuu' %}0
+          {% else %}
+            {{ ((a.get('lammitys_kwh', 0) | float(0)) + (a.get('kayttovesi_kwh', 0) | float(0))
+                + states('sensor.nibe_kompressorin_arvioitu_teho') | float(0) / 60000) | round(2) }}
+          {% endif %}
+        attributes:
+          lammitys_kwh: >
+            {% set v = this.attributes.get('lammitys_kwh', 0) | float(0) %}
+            {% set p = states('sensor.nibe_kompressorin_arvioitu_teho') | float(0) %}
+            {% if trigger.id == 'paiva_loppuu' %}0
+            {% else %}{{ (v + (p / 60000 if not is_state('sensor.f470_r_3x400v_priority', 'Hot water') else 0)) | round(3) }}{% endif %}
+          kayttovesi_kwh: >
+            {% set v = this.attributes.get('kayttovesi_kwh', 0) | float(0) %}
+            {% set p = states('sensor.nibe_kompressorin_arvioitu_teho') | float(0) %}
+            {% if trigger.id == 'paiva_loppuu' %}0
+            {% else %}{{ (v + (p / 60000 if is_state('sensor.f470_r_3x400v_priority', 'Hot water') else 0)) | round(3) }}{% endif %}
+          lammitys_eur: >
+            {% set v = this.attributes.get('lammitys_eur', 0) | float(0) %}
+            {% set p = states('sensor.nibe_kompressorin_arvioitu_teho') | float(0) %}
+            {% set c = states('sensor.sahkon_kokonaishinta') | float(0) %}
+            {% if trigger.id == 'paiva_loppuu' %}0
+            {% else %}{{ (v + (p / 60000 * c / 100 if not is_state('sensor.f470_r_3x400v_priority', 'Hot water') else 0)) | round(4) }}{% endif %}
+          kayttovesi_eur: >
+            {% set v = this.attributes.get('kayttovesi_eur', 0) | float(0) %}
+            {% set p = states('sensor.nibe_kompressorin_arvioitu_teho') | float(0) %}
+            {% set c = states('sensor.sahkon_kokonaishinta') | float(0) %}
+            {% if trigger.id == 'paiva_loppuu' %}0
+            {% else %}{{ (v + (p / 60000 * c / 100 if is_state('sensor.f470_r_3x400v_priority', 'Hot water') else 0)) | round(4) }}{% endif %}
+          # käyttöveden lämmityksen minuutit ja hintojen summa (keskihinta = summa / minuutit)
+          kayttovesi_min: >
+            {% set v = this.attributes.get('kayttovesi_min', 0) | int(0) %}
+            {% if trigger.id == 'paiva_loppuu' %}0
+            {% else %}{{ v + (1 if is_state('binary_sensor.nibe_kompressori_kayttovesi', 'on') else 0) }}{% endif %}
+          kayttovesi_hintasumma: >
+            {% set v = this.attributes.get('kayttovesi_hintasumma', 0) | float(0) %}
+            {% if trigger.id == 'paiva_loppuu' %}0
+            {% else %}{{ (v + (states('sensor.sahkon_kokonaishinta') | float(0) if is_state('binary_sensor.nibe_kompressori_kayttovesi', 'on') else 0)) | round(2) }}{% endif %}
+          # 14 päivän historia: pvm, kWh ja € lämmitys / käyttövesi, käyttöveden ja päivän keskihinta
+          historia: >
+            {% set h = this.attributes.get('historia') or [] %}
+            {% if trigger.id == 'paiva_loppuu' %}
+              {% set a = this.attributes %}
+              {% set lista = (state_attr('sensor.tabletti_sahkon_hinnat', 'tanaan') or []) | select('number') | list %}
+              {% set km = a.get('kayttovesi_min', 0) | int(0) %}
+              {{ (h + [{'pvm': now().strftime('%-d.%-m.'),
+                        'l_kwh': a.get('lammitys_kwh', 0) | float(0) | round(1),
+                        'l_eur': a.get('lammitys_eur', 0) | float(0) | round(2),
+                        'k_kwh': a.get('kayttovesi_kwh', 0) | float(0) | round(1),
+                        'k_eur': a.get('kayttovesi_eur', 0) | float(0) | round(2),
+                        'k_min': km,
+                        'k_ckwh': (a.get('kayttovesi_hintasumma', 0) | float(0) / km) | round(1) if km > 0 else none,
+                        'paiva_ckwh': (lista | sum / lista | count) | round(1) if lista | count > 0 else none}])[-14:] }}
+            {% else %}{{ h }}{% endif %}
+
+automation:
+  - alias: NIBE-seuranta - oletusasetukset
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: state
+        entity_id: input_boolean.nibe_seuranta_alustettu
+        state: "off"
+    action:
+      - action: input_number.set_value
+        target: { entity_id: input_number.nibe_kompressori_teho_lammitys }
+        data: { value: 500 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.nibe_kompressori_teho_kayttovesi }
+        data: { value: 800 }
+      - action: input_number.set_value
+        target: { entity_id: input_number.nibe_menovesi_raja }
+        data: { value: 3 }
+      # suodattimen edellinen vaihto: oletuksena tämä päivä (korjaa oikeaksi Nibe-välilehdellä)
+      - action: input_datetime.set_datetime
+        target: { entity_id: input_datetime.nibe_suodatin_vaihdettu }
+        data: { date: "{{ now().date() | string }}" }
+      - action: input_boolean.turn_on
+        target: { entity_id: input_boolean.nibe_seuranta_alustettu }
+
+  # 3. Kompressorin tehon oppiminen pysähdyksestä
+  - alias: NIBE-seuranta - kompressorin tehon oppiminen
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.nibe_kompressori_lammitys
+        from: "on"
+        to: "off"
+        id: lammitys
+      - platform: state
+        entity_id: binary_sensor.nibe_kompressori_kayttovesi
+        from: "on"
+        to: "off"
+        id: kayttovesi
+    condition:
+      # pysähtyi oikeasti (ei pelkkä käyttötilan vaihto kompressorin käydessä)
+      - condition: state
+        entity_id: sensor.f470_r_3x400v_status_compressor
+        state: "Off"
+      # muut isot kuormat eivät saa muuttua samaan aikaan
+      - condition: template
+        value_template: >
+          {{ states('sensor.rutinoffi_laturin_teho') | float(0) < 0.5
+             and states('sensor.f470_r_3x400v_power_internal_add_heat') | float(0) == 0
+             and not is_state('binary_sensor.sauna_seuranta_lammitys', 'on') }}
+    action:
+      - variables:
+          t_off: "{{ now().timestamp() }}"
+          kohde: >
+            {{ 'input_number.nibe_kompressori_teho_kayttovesi' if trigger.id == 'kayttovesi'
+               else 'input_number.nibe_kompressori_teho_lammitys' }}
+      - delay: "00:01:00"
+      - variables:
+          naytteet: "{{ state_attr('sensor.nibe_p1_naytteet', 'naytteet') or [] }}"
+          # todellinen pysähdys noin 2 min ennen tilan vaihtumista: ennen = 5,5…2,7 min, jälkeen = 1,7 min…+1 min
+          ennen: >
+            {% set l = naytteet | selectattr(0, '>=', t_off - 330) | selectattr(0, '<=', t_off - 160) | map(attribute=1) | sort | list %}
+            {{ l[(l | count) // 2] if l | count >= 5 else none }}
+          jalkeen: >
+            {% set l = naytteet | selectattr(0, '>=', t_off - 100) | map(attribute=1) | sort | list %}
+            {{ l[(l | count) // 2] if l | count >= 5 else none }}
+          pudotus: "{{ (ennen | float - jalkeen | float) if ennen | is_number and jalkeen | is_number else none }}"
+      - condition: template
+        value_template: "{{ pudotus | is_number and 150 <= pudotus | float <= 4000 }}"
+      - action: input_number.set_value
+        target: { entity_id: "{{ kohde }}" }
+        data:
+          value: "{{ (states(kohde) | float(600) * 0.8 + pudotus | float * 0.2) | round(-1) }}"
+
+  # 1. Menovesi jäljessä -> puhelin (Huomiot-kortti näyttää merkinnän, packages/tabletti.yaml)
+  - alias: NIBE-seuranta - menovesi jäljessä
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: binary_sensor.nibe_menovesi_jaljessa
+        to: "on"
+    action:
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: "Maalämpö: menovesi jää tavoitteesta"
+          message: >
+            Kompressori on lämmittänyt tunnin, mutta menovesi on
+            {{ (states('sensor.nibe_menoveden_ero') | float(0)) | abs }} °C alle tavoitteen.
+            Lämmitysteho ei riitä, ja sähkövastus voi pian kytkeytyä.
+          data:
+            tag: nibe_menovesi
+            url: "/dashboard-tabletti/nibe"
+
+  # 6. Suodattimen vaihto: muistutus eräpäivänä ja sen jälkeen viikon välein klo 18
+  - alias: NIBE-seuranta - suodatinmuistutus
+    mode: single
+    trigger:
+      - platform: time
+        at: "18:00:00"
+    condition:
+      - condition: template
+        value_template: >
+          {% set d = states('sensor.nibe_suodatin') %}
+          {{ d | is_number and d | int <= 0 and (d | int) % 7 == 0 }}
+    action:
+      - action: notify.tomi
+        continue_on_error: true
+        data:
+          title: "Ilmanvaihdon suodatin"
+          message: >
+            Maalämpöpumpun ilmanvaihdon suodatin on vaihdettava
+            (edellinen vaihto {{ strptime(states('input_datetime.nibe_suodatin_vaihdettu'), '%Y-%m-%d').strftime('%-d.%-m.%Y') }}).
+            Kun vaihdat, paina Nibe-välilehdellä "Suodatin vaihdettu".
+          data:
+            tag: nibe_suodatin
+            url: "/dashboard-tabletti/nibe"

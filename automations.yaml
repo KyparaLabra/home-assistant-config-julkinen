@@ -1,0 +1,84 @@
+- id: '1783955938189'
+  alias: Ketään ei ole kotona
+  description: ''
+  triggers:
+  - trigger: zone.occupancy_cleared
+    options:
+      for:
+        hours: 0
+        minutes: 2
+        seconds: 0
+      zone: zone.home
+  conditions: []
+  actions:
+  - action: light.turn_off
+    metadata: {}
+    target:
+      area_id: makuuhuone
+    data: {}
+  - action: light.turn_off
+    metadata: {}
+    target:
+      area_id: tyohuone
+    data: {}
+  - action: light.turn_off
+    metadata: {}
+    target:
+      area_id: vierashuone
+    data: {}
+  mode: single
+- id: '1784004841607'
+  alias: Jääkaapin ovi auki kun poistutaan talosta
+  description: ''
+  triggers:
+  - trigger: zone.occupancy_cleared
+    options:
+      for:
+        hours: 0
+        minutes: 2
+        seconds: 0
+      zone: zone.home
+  conditions:
+  - condition: state
+    entity_id: binary_sensor.keittio_jaakaapin_ovi_ovi
+    state:
+    - 'on'
+  actions:
+  - action: siren.turn_on
+    metadata: {}
+    data:
+      volume_level: 0.3
+      duration: '2'
+    target:
+      entity_id: siren.etuovi_sireeni
+  - action: notify.tomi
+    metadata: {}
+    data:
+      message: Jääkaapin ovi on jäänyt auki poistuttaessa talosta
+      title: JÄÄKAAPPI
+  - action: notify.puoliso
+    metadata: {}
+    data:
+      message: Jääkaapin ovi on jäänyt auki poistuttaessa talosta
+      title: JÄÄKAAPPI
+  mode: single
+- id: '1790931767513'
+  alias: työhuone liike valot pois
+  description: ''
+  triggers:
+  - trigger: occupancy.cleared
+    target:
+      device_id: d396c9ea5f440b455ad4e2bf69cb5676
+    options:
+      behavior: each
+      for: 00:00:00
+  conditions:
+  - condition: sun.is_set
+    options: {}
+  actions:
+  - action: light.turn_off
+    metadata: {}
+    target:
+      area_id: tyohuone
+    data: {}
+  mode: single
